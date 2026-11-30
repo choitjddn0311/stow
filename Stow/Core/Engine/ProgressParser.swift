@@ -48,11 +48,14 @@ enum ProgressParser {
         case progress(ExtractProgress)
         /// 최종 결과 파일 경로(`--print after_move:`).
         case outputFile(String)
+        /// 사이트가 알려 준 제목(`--print before_dl:`). 목록에 제목이 없던 항목(SoundCloud 세트)의 파일 이름에 쓴다.
+        case title(String)
     }
 
     static let downloadMarker = "[stow:download]"
     static let postprocessMarker = "[stow:postprocess]"
     static let fileMarker = "[stow:file]"
+    static let titleMarker = "[stow:title]"
 
     /// 다운로드 진행률 템플릿: 상태, 받은 바이트, 전체 바이트, 추정 전체 바이트, 속도(B/s), 남은 시간(초),
     /// 받는 스트림의 영상·오디오 코덱(없으면 `none`). 값이 없으면 yt-dlp가 `NA`를 출력한다.
@@ -61,12 +64,18 @@ enum ProgressParser {
         + "%(info.vcodec)s %(info.acodec)s"
     /// 후처리 진행 템플릿: 상태(started/finished), 후처리기 이름.
     static let postprocessTemplate = "postprocess:\(postprocessMarker) %(progress.status)s %(progress.postprocessor)s"
+    /// 제목 출력 템플릿(받기 전에 한 번).
+    /// 제목이 없으면 `NA` 대신 빈 값(`|` 기본값)을 출력해, 제목이 정말 "NA"인 곡과 구분한다.
+    static let titleTemplate = "before_dl:\(titleMarker) %(title|)s"
     /// 최종 파일 경로 출력 템플릿.
     static let fileTemplate = "after_move:\(fileMarker) %(filepath)s"
 
     static func parse(_ line: String) -> Event? {
         if let rest = line.dropPrefix(fileMarker + " ") {
             return rest.isEmpty ? nil : .outputFile(rest)
+        }
+        if let rest = line.dropPrefix(titleMarker + " ") {
+            return rest.isEmpty ? nil : .title(rest)
         }
         if let rest = line.dropPrefix(downloadMarker + " ") {
             return parseDownload(rest).map { .progress($0) }

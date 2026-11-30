@@ -5,10 +5,11 @@ protocol AudioExtracting: Sendable {
     /// 영상 하나 또는 재생목록(영상 목록)을 조회한다.
     func fetchMedia(for url: URL) async throws -> FetchedMedia
 
+    /// `fileName`은 저장할 파일 이름(확장자 없이). nil이면 사이트가 알려 준 제목을 쓴다.
     func extract(
         _ url: URL,
         options: ExtractOptions,
-        fileName: String,
+        fileName: String?,
         progress: @escaping @Sendable (ExtractProgress) -> Void
     ) async throws -> URL
 }

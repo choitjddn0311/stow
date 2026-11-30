@@ -3,10 +3,10 @@ import Observation
 
 /// 추출 대기열(MVP 이후 3번, 사용자 결정 2026-11-14).
 ///
-/// - 한 번에 하나씩 순서대로 추출한다(유튜브 요청 차단 위험을 줄이려고).
+/// - 한 번에 하나씩 순서대로 추출한다(사이트의 요청 차단 위험을 줄이려고).
 /// - 포맷·음질·저장 위치는 대기열에 넣을 때 항목에 고정한다.
 /// - 재생목록에서 넣은 항목은 저장 위치 아래 재생목록 이름의 하위 폴더에 저장한다.
-/// - 유튜브가 요청을 막으면(403·429) 대기열을 일시 정지하고 "다시 시도" 알림창을 띄운다.
+/// - 사이트(주로 유튜브)가 요청을 막으면(403·429) 대기열을 일시 정지하고 "다시 시도" 알림창을 띄운다.
 ///   사용자가 항목을 추가하거나 "다시 시도"를 누르면 이어 간다.
 /// - 완료 알림은 대기열이 모두 끝났을 때 한 번 보낸다(재생목록에서 알림이 쏟아지지 않게).
 @MainActor
@@ -22,7 +22,10 @@ final class ExtractQueue {
     struct Item: Identifiable, Equatable {
         let id: UUID
         let url: URL
-        let title: String
+        /// 제목. 목록에 제목이 없던 항목은 받은 뒤 저장한 파일 이름으로 바꾼다.
+        private(set) var title: String
+        /// 목록에 제목이 없어 임시 제목을 쓰는 중이다(받을 때 사이트가 알려 준 제목으로 저장한다).
+        private(set) var isTitlePlaceholder: Bool
         let duration: TimeInterval?
         let thumbnailURL: URL?
         /// 대기열에 넣을 때 고정한 포맷·저장 위치
@@ -34,18 +37,26 @@ final class ExtractQueue {
         let progress: ItemProgress
 
         init(
-            url: URL, title: String, duration: TimeInterval? = nil, thumbnailURL: URL? = nil,
-            options: ExtractOptions, subfolder: String? = nil
+            url: URL, title: String, isTitlePlaceholder: Bool = false, duration: TimeInterval? = nil,
+            thumbnailURL: URL? = nil, options: ExtractOptions, subfolder: String? = nil
         ) {
             id = UUID()
             self.url = url
             self.title = title
+            self.isTitlePlaceholder = isTitlePlaceholder
             self.duration = duration
             self.thumbnailURL = thumbnailURL
             self.options = options
             self.subfolder = subfolder.map(FileNaming.sanitize)
             status = .waiting
             progress = ItemProgress()
+        }
+
+        /// 저장한 파일 이름으로 임시 제목을 바꾼다.
+        mutating func resolveTitle(from file: URL) {
+            guard isTitlePlaceholder else { return }
+            title = file.deletingPathExtension().lastPathComponent
+            isTitlePlaceholder = false
         }
 
         /// 실제로 저장할 폴더
@@ -74,15 +85,21 @@ final class ExtractQueue {
         }
     }
 
-    /// 유튜브가 요청을 막았을 때 띄우는 알림창.
+    /// 사이트가 요청을 막았을 때 띄우는 알림창.
     struct BlockedAlert: Identifiable, Equatable {
         let id = UUID()
+        let site: MediaSite
         let message: String
+
+        /// 예: "유튜브가 요청을 막았습니다"
+        var title: String { site.blockedTitle }
     }
 
     private(set) var items: [Item] = []
-    /// 유튜브 차단으로 멈춘 상태. "다시 시도"·"재개"·항목 추가로 이어 간다.
+    /// 사이트 차단으로 멈춘 상태. "다시 시도"·"재개"·항목 추가로 이어 간다.
     private(set) var isPaused = false
+    /// 대기열을 멈추게 한 사이트(앱 종료로 멈춘 경우는 nil)
+    private(set) var pausedBy: MediaSite?
     var blockedAlert: BlockedAlert?
 
     @ObservationIgnored private let engine: any AudioExtracting
@@ -160,7 +177,7 @@ final class ExtractQueue {
         items.removeAll { $0.status.isFinished }
     }
 
-    /// 유튜브 차단으로 멈춘 대기열을 이어 간다(알림창 "다시 시도", 아래 바 "재개").
+    /// 사이트 차단으로 멈춘 대기열을 이어 간다(알림창 "다시 시도", 아래 바 "재개").
     func resume() {
         unpause()
         startNextIfNeeded()
@@ -195,10 +212,11 @@ final class ExtractQueue {
     /// 일시 정지를 풀고, 차단으로 실패한 항목을 다시 대기열에 넣는다.
     private func unpause() {
         blockedAlert = nil
-        for index in items.indices where items[index].status == .failed(.blockedByYouTube) {
-            items[index].status = .waiting
+        for index in items.indices {
+            if case .failed(.blocked) = items[index].status { items[index].status = .waiting }
         }
         isPaused = false
+        pausedBy = nil
     }
 
     private func startNextIfNeeded() {
@@ -228,7 +246,7 @@ final class ExtractQueue {
             let file = try await engine.extract(
                 item.url,
                 options: ExtractOptions(format: item.options.format, outputDirectory: item.destination),
-                fileName: item.title,
+                fileName: item.isTitlePlaceholder ? nil : item.title,
                 progress: { continuation.yield($0) }
             )
             continuation.finish()
@@ -242,15 +260,17 @@ final class ExtractQueue {
             switch result {
             case .success(let file):
                 items[index].status = .completed(file)
+                items[index].resolveTitle(from: file)
                 completedInRun.append(file)
             case .failure(is CancellationError):
                 items[index].status = .cancelled
             case .failure(let error):
                 let engineError = error as? EngineError ?? .unknown(error.localizedDescription)
                 items[index].status = .failed(engineError)
-                if engineError == .blockedByYouTube {
+                if case .blocked(let site) = engineError {
                     isPaused = true
-                    blockedAlert = BlockedAlert(message: engineError.errorDescription ?? "")
+                    pausedBy = site
+                    blockedAlert = BlockedAlert(site: site, message: engineError.errorDescription ?? "")
                 }
             }
         }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// 빠른 추출 패널이 열릴 때 클립보드에서 유튜브 주소를 읽는다(테스트에서는 가짜로 바꾼다).
+/// 빠른 추출 패널이 열릴 때 클립보드에서 받을 수 있는 주소를 읽는다(테스트에서는 가짜로 바꾼다).
 @MainActor
 protocol ClipboardReading {
     /// 클립보드 내용이 바뀔 때마다 늘어나는 값. 읽어도 확인창이 뜨지 않는다.
@@ -37,13 +37,14 @@ struct SystemClipboard: ClipboardReading {
 }
 
 enum ClipboardURL {
-    /// 클립보드 글자가 유튜브 영상·재생목록 주소면 그대로(앞뒤 공백 제거) 돌려준다.
-    static func youTubeText(from text: String?) -> String? {
+    /// 클립보드 글자가 받을 수 있는 주소(공식 지원 사이트, 실험적 설정을 켰으면 다른 사이트도)면
+    /// 그대로(앞뒤 공백 제거) 돌려준다.
+    static func mediaText(from text: String?, allowsOtherSites: Bool) -> String? {
         guard let text else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // 여러 줄이거나 너무 길면 주소 하나가 아니다.
         guard !trimmed.isEmpty, trimmed.count <= 2048, !trimmed.contains(where: \.isNewline) else { return nil }
-        guard (try? YouTubeURL.parse(trimmed)) != nil else { return nil }
+        guard (try? MediaURL.parse(trimmed, allowsOtherSites: allowsOtherSites)) != nil else { return nil }
         return trimmed
     }
 }

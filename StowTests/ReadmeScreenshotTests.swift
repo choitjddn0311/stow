@@ -384,9 +384,10 @@ private final class SampleEngine: AudioExtracting, @unchecked Sendable {
     func fetchMedia(for url: URL) async throws -> FetchedMedia { media }
 
     func extract(
-        _ url: URL, options: ExtractOptions, fileName: String,
+        _ url: URL, options: ExtractOptions, fileName: String?,
         progress: @escaping @Sendable (ExtractProgress) -> Void
     ) async throws -> URL {
+        let fileName = fileName ?? ""
         switch lock.withLock({ behaviors[fileName] }) ?? .wait {
         case .done:
             return options.outputDirectory.appending(path: "\(fileName).\(options.format.fileExtension ?? "mp4")")

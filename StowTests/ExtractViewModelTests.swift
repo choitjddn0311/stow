@@ -61,7 +61,7 @@ struct ExtractViewModelTests {
     @Test func invalidURLFailsWithoutCallingEngine() async {
         let engine = FakeEngine()
         let (model, _, _) = makeModel(engine)
-        model.urlText = "https://example.com/watch?v=1"
+        model.urlText = "주소 아님"
         model.fetch()
         #expect(model.state == .failed(.invalidURL))
         #expect(engine.fetchCount == 0)
@@ -72,7 +72,7 @@ struct ExtractViewModelTests {
         let (model, _, _) = makeModel(engine)
         model.urlText = "https://www.youtube.com/@channel"
         model.fetch()
-        #expect(model.state == .failed(.channelNotSupported))
+        #expect(model.state == .failed(.channelNotSupported(.youTube)))
     }
 
     @Test func fetchShowsVideo() async {
@@ -94,7 +94,7 @@ struct ExtractViewModelTests {
     }
 
     @Test func blockedFetchShowsRetryAlert() async {
-        let engine = FakeEngine(media: .failure(.blockedByYouTube))
+        let engine = FakeEngine(media: .failure(.blocked(.youTube)))
         let (model, _, _) = await loaded(engine)
         #expect(model.retryAlert != nil)
         engine.mediaResult = .success(.video(sampleMetadata))
@@ -141,7 +141,7 @@ struct ExtractViewModelTests {
         let (model, _, _) = makeModel(FakeEngine(), autoFetchDelay: .milliseconds(30))
         model.urlText = "https://example.com/watch?v=1"
         await waitUntil { model.state != .idle }
-        #expect(model.state == .failed(.invalidURL))
+        #expect(model.state == .failed(.unsupportedSite("example.com")))
         model.urlText = ""
         #expect(model.state == .idle)
     }
@@ -335,14 +335,14 @@ struct ExtractQueueTests {
         #expect(queue.items.isEmpty)
     }
 
-    @Test func blockedByYouTubePausesQueueUntilResume() async {
-        let engine = FakeEngine(extractResult: .failure(.blockedByYouTube))
+    @Test func blockedSitePausesQueueUntilResume() async {
+        let engine = FakeEngine(extractResult: .failure(.blocked(.youTube)))
         let queue = ExtractQueue(engine: engine, notifier: RecordingNotifier())
         queue.add([item("a"), item("b")])
         await queue.waitUntilIdle()
         #expect(queue.isPaused)
         #expect(queue.blockedAlert != nil)
-        #expect(queue.items[0].status == .failed(.blockedByYouTube))
+        #expect(queue.items[0].status == .failed(.blocked(.youTube)))
         #expect(queue.items[1].status == .waiting)  // 멈춰서 둘째는 시작하지 않는다
         #expect(engine.extractCalls.count == 1)
 
@@ -601,7 +601,7 @@ final class FakeEngine: AudioExtracting, @unchecked Sendable {
     struct ExtractCall: Equatable {
         let url: URL
         let options: ExtractOptions
-        let fileName: String
+        let fileName: String?
     }
 
     private let lock = NSLock()
@@ -649,7 +649,7 @@ final class FakeEngine: AudioExtracting, @unchecked Sendable {
     }
 
     func extract(
-        _ url: URL, options: ExtractOptions, fileName: String,
+        _ url: URL, options: ExtractOptions, fileName: String?,
         progress: @escaping @Sendable (ExtractProgress) -> Void
     ) async throws -> URL {
         lock.withLock {
@@ -661,7 +661,8 @@ final class FakeEngine: AudioExtracting, @unchecked Sendable {
         progressEvents.forEach(progress)
         try await extractGate?.wait()
         try extractResult.get()
-        return options.outputDirectory.appending(path: "\(fileName).\(options.format.fileExtension ?? "mp4")")
+        // 이름이 없으면(목록에 제목이 없던 항목) 사이트가 알려 준 제목을 쓰는 것처럼 "사이트 제목"으로 저장한다.
+        return options.outputDirectory.appending(path: "\(fileName ?? "사이트 제목").\(options.format.fileExtension ?? "mp4")")
     }
 }
 
@@ -698,7 +699,7 @@ struct ExtractQueueReviewTests {
     }
 
     @Test func addingWhilePausedResumesQueue() async {
-        let engine = FakeEngine(extractResult: .failure(.blockedByYouTube))
+        let engine = FakeEngine(extractResult: .failure(.blocked(.youTube)))
         let queue = ExtractQueue(engine: engine, notifier: RecordingNotifier())
         queue.add([item("a")])
         await queue.waitUntilIdle()
@@ -712,7 +713,7 @@ struct ExtractQueueReviewTests {
     }
 
     @Test func retryWhilePausedResumesQueue() async {
-        let engine = FakeEngine(extractResult: .failure(.blockedByYouTube))
+        let engine = FakeEngine(extractResult: .failure(.blocked(.youTube)))
         let queue = ExtractQueue(engine: engine, notifier: RecordingNotifier())
         queue.add([item("a")])
         await queue.waitUntilIdle()
@@ -743,5 +744,130 @@ struct ExtractQueueReviewTests {
         #expect(queue.items[0].status == .running)
         #expect(queue.items[0].progress.value == nil)
         await queue.waitUntilIdle()
+    }
+}
+
+// MARK: - 다른 사이트
+
+private let soundCloudTrack = VideoMetadata(
+    id: "343609555", title: "The Following", duration: 397, uploader: "80M",
+    webpageURL: URL(string: "https://soundcloud.com/the80m/the-following"),
+    audioBitrate: 160, audioCodec: "mp4a.40.2", formatID: "hls_aac_160k"
+)
+
+/// 사이트 판별·실험적 설정·오디오 전용 사이트·제목 없는 세트 항목.
+@MainActor
+struct MultiSiteTests {
+    private func makeModel(_ engine: FakeEngine) -> (ExtractViewModel, ExtractQueue) {
+        let queue = ExtractQueue(engine: engine, notifier: RecordingNotifier())
+        return (ExtractViewModel(settings: makeSettings(), engine: engine, queue: queue), queue)
+    }
+
+    private func load(_ model: ExtractViewModel, _ url: String) async {
+        model.urlText = url
+        model.fetch()
+        await model.waitForTask()
+    }
+
+    @Test func unsupportedSiteFailsUntilExperimentalSettingIsOn() async {
+        let engine = FakeEngine(media: .success(.video(sampleMetadata)))
+        let (model, _) = makeModel(engine)
+        await load(model, "https://vimeo.com/123")
+        #expect(model.state == .failed(.unsupportedSite("vimeo.com")))
+        #expect(engine.fetchCount == 0)
+
+        // 설정을 켜면 같은 주소를 바로 다시 불러온다.
+        model.settings.allowsOtherSites = true
+        model.allowsOtherSitesDidChange()
+        await model.waitForTask()
+        #expect(engine.fetchedURLs == [URL(string: "https://vimeo.com/123")!])
+        #expect(model.site == .other(host: "vimeo.com"))
+        #expect(model.stage == .video)
+    }
+
+    @Test func turningSettingOnDoesNotRefetchOtherFailures() async {
+        let engine = FakeEngine()
+        let (model, _) = makeModel(engine)
+        await load(model, "https://www.youtube.com/@channel")
+        model.settings.allowsOtherSites = true
+        model.allowsOtherSitesDidChange()
+        #expect(model.state == .failed(.channelNotSupported(.youTube)))
+        #expect(engine.fetchCount == 0)
+    }
+
+    /// 오디오만 제공하는 사이트에서 종류가 "영상"이면 몰래 바꾸지 않고 추가를 막는다.
+    @Test func audioOnlySiteBlocksVideoUntilSwitchingToAudio() async {
+        let engine = FakeEngine(media: .success(.video(soundCloudTrack)))
+        let (model, queue) = makeModel(engine)
+        model.settings.mediaKind = .video
+        await load(model, "https://soundcloud.com/the80m/the-following")
+        #expect(model.site == .soundCloud)
+        #expect(model.isVideoUnavailableForSite)
+        #expect(!model.canAddToQueue)
+        model.addToQueue()
+        #expect(queue.items.isEmpty)
+        #expect(model.settings.mediaKind == .video)
+
+        model.switchToAudio()
+        #expect(!model.isVideoUnavailableForSite)
+        #expect(model.canAddToQueue)
+        model.addToQueue()
+        #expect(queue.items.count == 1)
+        await queue.waitUntilIdle()
+    }
+
+    @Test func sourceQualityNoteOnlyWhenChoiceExceedsSource() async {
+        let engine = FakeEngine(media: .success(.video(soundCloudTrack)))
+        let (model, _) = makeModel(engine)
+        model.settings.select(.mp3(.kbps320))
+        await load(model, "https://soundcloud.com/the80m/the-following")
+        #expect(model.sourceQualityNote == "원본 약 160kbps — 더 높게 골라도 음질은 원본과 같습니다")
+        model.settings.select(.mp3(.kbps128))
+        #expect(model.sourceQualityNote == nil)
+        model.settings.select(.flac)
+        #expect(model.sourceQualityNote == "원본이 약 160kbps 손실 압축이라 무손실로 저장해도 음질은 원본과 같습니다")
+
+        // 유튜브는 안내하지 않는다(지금까지와 같음).
+        var youTube = soundCloudTrack
+        youTube.webpageURL = URL(string: "https://www.youtube.com/watch?v=abc123")
+        engine.mediaResult = .success(.video(youTube))
+        await load(model, "https://www.youtube.com/watch?v=abc123")
+        #expect(model.sourceQualityNote == nil)
+    }
+
+    /// 세트 항목은 목록에 제목이 없어, 받을 때 사이트가 알려 준 제목으로 저장하고 대기열 제목도 바꾼다.
+    @Test func placeholderTitleIsResolvedFromSavedFile() async {
+        let set = Playlist(id: "2284613", title: "The Royal Concept EP", entries: [
+            PlaylistEntry(
+                id: "75206121", title: "world-on-fire-1", duration: nil,
+                url: URL(string: "https://soundcloud.com/the-concept-band/world-on-fire-1")!, isTitlePlaceholder: true
+            ),
+            PlaylistEntry(
+                id: "1", title: "Known", duration: nil, url: URL(string: "https://soundcloud.com/a/known")!
+            ),
+        ])
+        let engine = FakeEngine(media: .success(.playlist(set)))
+        let (model, queue) = makeModel(engine)
+        await load(model, "https://soundcloud.com/the-concept-band/sets/the-royal-concept-ep")
+        model.addToQueue()
+        await queue.waitUntilIdle()
+        #expect(engine.extractCalls.map(\.fileName) == [nil, "Known"])
+        #expect(engine.extractCalls[0].url == URL(string: "https://soundcloud.com/the-concept-band/world-on-fire-1"))
+        #expect(queue.items.map(\.title) == ["사이트 제목", "Known"])
+    }
+
+    @Test func blockedFetchNamesTheSite() async {
+        let engine = FakeEngine(media: .failure(.blocked(.soundCloud)))
+        let (model, _) = makeModel(engine)
+        await load(model, "https://soundcloud.com/the80m/the-following")
+        #expect(model.retryAlert?.title == "SoundCloud가 요청을 막았습니다")
+    }
+
+    @Test func experimentalSettingIsOffByDefaultAndRemembered() {
+        let defaults = InMemoryDefaults()
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.allowsOtherSites)
+        settings.allowsOtherSites = true
+        #expect(AppSettings(defaults: defaults).allowsOtherSites)
     }
 }

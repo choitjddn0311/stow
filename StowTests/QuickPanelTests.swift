@@ -121,6 +121,35 @@ struct QuickPanelModelTests {
         #expect(f.engine.fetchCount == 1)
     }
 
+    @Test func musicSiteClipboardIsFilled() async {
+        let clipboard = FakeClipboard()
+        clipboard.set("https://soundcloud.com/the80m/the-following")
+        let f = makePanel(engine: FakeEngine(media: .success(.video(panelMetadata))), clipboard: clipboard)
+
+        await f.panel.prepareForPresentation()
+        #expect(f.panel.extract.urlText == "https://soundcloud.com/the80m/the-following")
+        await f.panel.extract.waitForTask()
+        #expect(f.engine.fetchCount == 1)
+        #expect(f.panel.extract.site == .soundCloud)
+    }
+
+    /// 공식 지원이 아닌 사이트 주소는 실험적 설정을 켰을 때만 채우고, 바로 불러오지 않는다(Return을 눌러야 불러옴).
+    @Test func otherSiteClipboardIsFilledButNotFetched() async {
+        let clipboard = FakeClipboard()
+        clipboard.set("https://vimeo.com/123")
+        let f = makePanel(engine: FakeEngine(media: .success(.video(panelMetadata))), clipboard: clipboard)
+        await f.panel.prepareForPresentation()
+        #expect(f.panel.extract.urlText.isEmpty)
+
+        f.panel.extract.settings.allowsOtherSites = true
+        await f.panel.prepareForPresentation()
+        #expect(f.panel.extract.urlText == "https://vimeo.com/123")
+        #expect(f.engine.fetchCount == 0)
+        f.panel.submit()
+        await f.panel.waitForPendingAdd()
+        #expect(f.engine.fetchCount == 1)
+    }
+
     @Test func nonYouTubeClipboardIsIgnored() async {
         let clipboard = FakeClipboard()
         clipboard.set("https://example.com/watch?v=1")
@@ -194,7 +223,7 @@ struct QuickPanelModelTests {
         let f = makePanel(engine: FakeEngine())
         f.panel.extract.urlText = "https://example.com/x"
         f.panel.submit()
-        #expect(f.panel.extract.state == .failed(.invalidURL))
+        #expect(f.panel.extract.state == .failed(.unsupportedSite("example.com")))
         #expect(!f.panel.addWhenReady)
         #expect(f.engine.fetchCount == 0)
     }
@@ -353,17 +382,17 @@ struct ShowLoadedPlaylistTests {
 
 struct ClipboardURLTests {
     @Test func acceptsYouTubeVideoAndPlaylistURLs() {
-        #expect(ClipboardURL.youTubeText(from: " https://youtu.be/abc123 \n") == "https://youtu.be/abc123")
-        #expect(ClipboardURL.youTubeText(from: "https://www.youtube.com/playlist?list=PL1") != nil)
+        #expect(ClipboardURL.mediaText(from: " https://youtu.be/abc123 \n", allowsOtherSites: false) == "https://youtu.be/abc123")
+        #expect(ClipboardURL.mediaText(from: "https://www.youtube.com/playlist?list=PL1", allowsOtherSites: false) != nil)
     }
 
     @Test func rejectsOtherText() {
-        #expect(ClipboardURL.youTubeText(from: nil) == nil)
-        #expect(ClipboardURL.youTubeText(from: "") == nil)
-        #expect(ClipboardURL.youTubeText(from: "안녕하세요") == nil)
-        #expect(ClipboardURL.youTubeText(from: "https://example.com/watch?v=1") == nil)
-        #expect(ClipboardURL.youTubeText(from: "https://www.youtube.com/@channel") == nil)
+        #expect(ClipboardURL.mediaText(from: nil, allowsOtherSites: false) == nil)
+        #expect(ClipboardURL.mediaText(from: "", allowsOtherSites: false) == nil)
+        #expect(ClipboardURL.mediaText(from: "안녕하세요", allowsOtherSites: false) == nil)
+        #expect(ClipboardURL.mediaText(from: "https://example.com/watch?v=1", allowsOtherSites: false) == nil)
+        #expect(ClipboardURL.mediaText(from: "https://www.youtube.com/@channel", allowsOtherSites: false) == nil)
         // 주소 여러 개(여러 줄)는 하나로 보지 않는다.
-        #expect(ClipboardURL.youTubeText(from: "https://youtu.be/a\nhttps://youtu.be/b") == nil)
+        #expect(ClipboardURL.mediaText(from: "https://youtu.be/a\nhttps://youtu.be/b", allowsOtherSites: false) == nil)
     }
 }

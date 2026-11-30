@@ -9,7 +9,7 @@ extension KeyboardShortcuts.Name {
 
 /// 빠른 추출 패널의 동작(MVP 이후 5번, 사용자 결정 2026-11-14).
 ///
-/// - 열 때 클립보드 첫 항목이 유튜브 주소면 채우고 바로 불러온다. 이미 대기열에 넣은 같은 클립보드 내용은 다시 채우지 않는다.
+/// - 열 때 클립보드 첫 항목이 받을 수 있는 주소(유튜브·SoundCloud·Bandcamp 등)면 채우고 바로 불러온다. 이미 대기열에 넣은 같은 클립보드 내용은 다시 채우지 않는다.
 /// - Return은 "대기열에 추가": 불러오는 중이면 끝난 뒤 추가하고, 아직 안 불러왔으면 불러온 뒤 추가한다.
 /// - 추가하면 패널을 닫는다(추출은 대기열이 뒤에서 이어 간다).
 /// 불러오기·대기열 추가 자체는 메인 창과 같은 `ExtractViewModel`(패널 전용 인스턴스)이 한다.
@@ -45,7 +45,7 @@ final class QuickPanelModel {
         self.clipboard = clipboard
     }
 
-    /// 패널을 열 때: 이전 입력을 지우고, 클립보드에 새 유튜브 주소가 있으면 채워서 불러온다.
+    /// 패널을 열 때: 이전 입력을 지우고, 클립보드에 받을 수 있는 새 주소가 있으면 채워서 불러온다.
     func prepareForPresentation() async {
         presentationID += 1
         let presentation = presentationID
@@ -57,14 +57,20 @@ final class QuickPanelModel {
 
         let changeCount = clipboard.changeCount
         guard changeCount != consumedChangeCount else { return }
-        let text = ClipboardURL.youTubeText(from: await clipboard.webURLText())
+        let text = ClipboardURL.mediaText(
+            from: await clipboard.webURLText(), allowsOtherSites: extract.settings.allowsOtherSites
+        )
         // 읽는 동안 패널이 닫혔거나 다시 열렸거나, 사용자가 직접 입력했으면 쓰지 않는다.
         guard let text, isPresented, presentation == presentationID, extract.urlText.isEmpty else { return }
         // 읽는 동안 클립보드가 바뀌었으면 어느 내용을 읽었는지 알 수 없으므로 채우지 않는다.
         guard clipboard.changeCount == changeCount else { return }
         filledFromClipboard = (text, changeCount)
         extract.urlText = text
-        extract.fetch()
+        // 공식 지원 사이트만 바로 불러온다. 실험적 설정으로 받은 다른 사이트 주소는 방금 복사한 아무 링크(기사·메일 등)일 수
+        // 있으므로 채우기만 하고, 사용자가 Return을 눌러야 엔진에 넘긴다.
+        if (try? MediaURL.parse(text))?.site.isOfficial == true {
+            extract.fetch()
+        }
     }
 
     /// Return 또는 "추가" 버튼.

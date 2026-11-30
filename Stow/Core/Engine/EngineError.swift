@@ -3,12 +3,14 @@ import Foundation
 /// 엔진(yt-dlp, ffmpeg 등) 실행과 추출 과정의 오류. `errorDescription`은 사용자에게 보여 줄 문구다.
 enum EngineError: Error, Equatable, Sendable {
     // 입력
-    /// 유튜브 URL이 아니다.
+    /// 웹 주소가 아니다.
     case invalidURL
+    /// 공식 지원이 아닌 사이트이고 실험적 설정이 꺼져 있다. 값은 호스트 이름(예: vimeo.com).
+    case unsupportedSite(String)
     /// yt-dlp가 지원하지 않는 주소다.
     case unsupportedURL
-    /// 채널 페이지 주소다(영상·재생목록만 지원).
-    case channelNotSupported
+    /// 채널·사용자·아티스트 전체 페이지 주소다(영상·트랙·재생목록·앨범만 지원).
+    case channelNotSupported(MediaSite)
     /// 재생목록에 받을 수 있는 영상이 없다.
     case emptyPlaylist
     /// 진행 중이거나 예정된 라이브 방송이다.
@@ -23,8 +25,10 @@ enum EngineError: Error, Equatable, Sendable {
     case ageRestricted
     /// 멤버십 전용 등 로그인이 필요하다.
     case loginRequired
-    /// 유튜브가 자동화된 요청으로 판단해 막았다.
-    case blockedByYouTube
+    /// 사이트(주로 유튜브)가 자동화된 요청으로 판단해 막았다.
+    case blocked(MediaSite)
+    /// 미리 듣기만 제공되는 트랙이다(SoundCloud Go+ 등).
+    case previewOnly
     /// 받을 수 있는 오디오 형식이 없다.
     case noAudioFormat
     /// 고른 영상 포맷(예: MP4의 H.264)으로 받을 수 있는 스트림이 없다.
@@ -59,13 +63,15 @@ extension EngineError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidURL:
-            "유튜브 영상 주소가 아닙니다. 주소를 확인해 주세요."
+            "올바른 주소가 아닙니다. \(MediaSite.officialNames) 주소를 확인해 주세요."
+        case .unsupportedSite(let host):
+            "아직 지원하지 않는 사이트입니다(\(host)). \(MediaSite.officialNames) 주소를 넣어 주세요."
         case .unsupportedURL:
-            "지원하지 않는 주소입니다. 유튜브 영상 주소를 입력해 주세요."
-        case .channelNotSupported:
-            "채널 주소는 지원하지 않습니다. 영상이나 재생목록 주소를 입력해 주세요."
+            "이 주소에서 받을 수 있는 영상·음악을 찾지 못했습니다."
+        case .channelNotSupported(let site):
+            site.channelMessage
         case .emptyPlaylist:
-            "재생목록에 받을 수 있는 영상이 없습니다."
+            "재생목록에 받을 수 있는 항목이 없습니다."
         case .liveNotSupported:
             "진행 중이거나 예정된 라이브 방송은 추출할 수 없습니다."
         case .privateVideo:
@@ -75,11 +81,13 @@ extension EngineError: LocalizedError {
         case .ageRestricted:
             "연령 제한 영상이라 추출할 수 없습니다."
         case .loginRequired:
-            "로그인이 필요한 영상(멤버십 전용 등)이라 추출할 수 없습니다."
-        case .blockedByYouTube:
-            "유튜브가 요청을 일시적으로 막았습니다. 잠시 후 다시 시도해 주세요."
+            "로그인이 필요한 콘텐츠(멤버십 전용·유료 트랙 등)라 받을 수 없습니다."
+        case .blocked(let site):
+            "\(site.blockedSubject) 요청을 일시적으로 막았습니다. 잠시 후 다시 시도해 주세요."
+        case .previewOnly:
+            "미리 듣기만 제공되는 트랙(SoundCloud Go+ 등)이라 받을 수 없습니다."
         case .noAudioFormat:
-            "이 영상에서 받을 수 있는 오디오를 찾지 못했습니다."
+            "받을 수 있는 오디오를 찾지 못했습니다."
         case .noVideoFormat:
             "이 영상은 고른 포맷으로 받을 수 없습니다. 다른 포맷으로 해 보세요."
         case .network:
@@ -117,12 +125,12 @@ enum YtDlpErrorMapper {
         (["Permission denied", "Operation not permitted", "Read-only file system"], .permissionDenied),
         (["Private video"], .privateVideo),
         (["confirm your age", "age-restricted", "inappropriate for some users"], .ageRestricted),
-        // 403·429와 "This content isn't available"은 유튜브의 요청 제한·차단이다.
+        // 403·429와 "This content isn't available"은 유튜브의 요청 제한·차단이다(사이트는 `map`이 채운다).
         // 네트워크·삭제 영상 규칙("Unable to download", "Video unavailable")보다 앞에 둔다.
         ([
             "not a bot", "HTTP Error 429", "Too Many Requests", "HTTP Error 403",
             "content isn't available", "content isn\u{2019}t available",
-        ], .blockedByYouTube),
+        ], .blocked(.youTube)),
         (["members-only", "Join this channel", "requires payment", "Sign in to"], .loginRequired),
         (["live event will begin", "Premieres in", "This live event"], .liveNotSupported),
         (["Unsupported URL"], .unsupportedURL),
@@ -140,19 +148,37 @@ enum YtDlpErrorMapper {
         (["Postprocessing:", "ffmpeg", "ffprobe"], .conversionFailed),
     ]
 
-    /// - Parameter video: 영상을 받던 중이면 true. "고른 형식이 없음"을 영상 포맷 문구(`noVideoFormat`)로 바꾼다.
-    ///   영상에 형식이 하나도 없는 경우("No video formats found")는 포맷을 바꿔도 안 되므로 그대로 둔다.
-    static func map(stderr lines: [String], video: Bool = false) -> EngineError {
+    /// - Parameters:
+    ///   - video: 영상을 받던 중이면 true. "고른 형식이 없음"을 영상 포맷 문구(`noVideoFormat`)로 바꾼다.
+    ///     영상에 형식이 하나도 없는 경우("No video formats found")는 포맷을 바꿔도 안 되므로 그대로 둔다.
+    ///   - site: 요청한 주소의 사이트. 차단 문구에 사이트 이름을 넣는다.
+    static func map(stderr lines: [String], video: Bool = false, site: MediaSite = .youTube) -> EngineError {
         let errors = lines.filter { $0.hasPrefix("ERROR:") }
         guard !errors.isEmpty else {
             let tail = lines.filter { !$0.hasPrefix("[stow:") && !$0.hasPrefix("WARNING:") }.suffix(10)
             return .unknown(tail.joined(separator: "\n"))
         }
         let message = errors.joined(separator: "\n")
-        if video, message.localizedCaseInsensitiveContains("Requested format is not available") {
-            return .noVideoFormat
+        // 유튜브의 차단 신호(봇 확인, 403, "This content isn't available")는 다른 사이트에서는 뜻이 다르다.
+        // 다른 사이트는 429(요청 과다)만 차단으로 보고, 403은 지역 제한·삭제 등 그 항목만의 문제로 본다
+        // (대기열 전체를 멈추지 않게).
+        if site != .youTube {
+            if ["HTTP Error 429", "Too Many Requests"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
+                return .blocked(site)
+            }
+            if message.localizedCaseInsensitiveContains("HTTP Error 403") { return .videoUnavailable }
+        }
+        if message.localizedCaseInsensitiveContains("Requested format is not available") {
+            if video { return .noVideoFormat }
+            // SoundCloud는 받을 수 있는 트랙이면 항상 전체 오디오가 있다. 오디오 선택자가 미리 듣기를 빼서
+            // 남은 형식이 없으면 미리 듣기 전용(Go+) 트랙이다(`YtDlpArguments.audioSelector`).
+            if site == .soundCloud { return .previewOnly }
         }
         for rule in rules where rule.patterns.contains(where: { message.localizedCaseInsensitiveContains($0) }) {
+            if case .blocked = rule.error {
+                // 남은 차단 규칙(봇 확인·"content isn't available")은 유튜브 전용이다.
+                guard site == .youTube else { continue }
+            }
             return rule.error
         }
         return .unknown(message)
