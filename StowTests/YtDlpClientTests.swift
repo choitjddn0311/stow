@@ -136,7 +136,7 @@ struct YtDlpClientNetworkTests {
 
     @Test func extractsRealVideoInAllFormats() async throws {
         let environment = ProcessInfo.processInfo.environment
-        let url = try YouTubeURL.parse(try #require(environment["STOW_NETWORK_TEST_URL"]))
+        let url = try MediaURL.parse(try #require(environment["STOW_NETWORK_TEST_URL"]), allowsOtherSites: true).url
         let outputDirectory = URL(filePath: environment["STOW_NETWORK_TEST_OUTPUT"]
             ?? FileManager.default.temporaryDirectory.appending(path: "stow-network-\(UUID().uuidString)").path)
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
@@ -181,7 +181,7 @@ struct YtDlpClientVideoNetworkTests {
     @Test(arguments: [OutputFormat.video(.mp4, .p480), .video(.best, .p480)])
     func downloadsRealVideo(_ format: OutputFormat) async throws {
         let environment = ProcessInfo.processInfo.environment
-        let url = try YouTubeURL.parse(try #require(environment["STOW_NETWORK_VIDEO_URL"]))
+        let url = try MediaURL.parse(try #require(environment["STOW_NETWORK_VIDEO_URL"]), allowsOtherSites: true).url
         let outputDirectory = URL(filePath: environment["STOW_NETWORK_TEST_OUTPUT"]
             ?? FileManager.default.temporaryDirectory.appending(path: "stow-network-\(UUID().uuidString)").path)
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
@@ -337,7 +337,7 @@ private enum AudioProbe {
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["STOW_NETWORK_TEST_PLAYLIST"] != nil))
 struct YtDlpClientPlaylistNetworkTests {
     @Test func readsPlaylistEntries() async throws {
-        let url = try YouTubeURL.parse(try #require(ProcessInfo.processInfo.environment["STOW_NETWORK_TEST_PLAYLIST"]))
+        let url = try MediaURL.parse(try #require(ProcessInfo.processInfo.environment["STOW_NETWORK_TEST_PLAYLIST"]), allowsOtherSites: true).url
         let client = YtDlpClient(engine: try EngineLocator.bundled())
         guard case .playlist(let playlist) = try await client.fetchMedia(for: url) else {
             Issue.record("재생목록으로 해석되지 않음")
@@ -345,6 +345,88 @@ struct YtDlpClientPlaylistNetworkTests {
         }
         print("[network test] playlist \(playlist.title): \(playlist.entries.count)개, 첫 항목 \(playlist.entries.first?.title ?? "-")")
         #expect(!playlist.entries.isEmpty)
-        #expect(playlist.entries.allSatisfy { PlaylistEntry.isValidID($0.id) })
+        if MediaSite(url: url) == .youTube {
+            #expect(playlist.entries.allSatisfy { PlaylistEntry.isValidID($0.id) })
+        }
+    }
+}
+
+/// 실제 SoundCloud·Bandcamp로 공식 지원 사이트를 확인한다(2026-12-01 확인한 공개 주소). 네트워크가 필요하므로 켤 때만 실행한다.
+///   TEST_RUNNER_STOW_NETWORK_MUSIC=1 [TEST_RUNNER_STOW_NETWORK_TEST_OUTPUT=<폴더>] xcodebuild ... test -only-testing:StowTests/MusicSiteNetworkTests
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["STOW_NETWORK_MUSIC"] != nil))
+struct MusicSiteNetworkTests {
+    private let engine = try! EngineLocator.bundled()
+
+    private func outputDirectory() throws -> URL {
+        let url = URL(filePath: ProcessInfo.processInfo.environment["STOW_NETWORK_TEST_OUTPUT"]
+            ?? FileManager.default.temporaryDirectory.appending(path: "stow-network-\(UUID().uuidString)").path)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// 트랙 하나: 불러오기 → MP3 320 변환 → 제목·길이·코덱 확인.
+    @Test(arguments: [
+        "https://soundcloud.com/the80m/the-following",
+        "http://benprunty.bandcamp.com/track/lanius-battle",
+    ])
+    func extractsTrack(_ address: String) async throws {
+        let media = try MediaURL.parse(address)
+        let client = YtDlpClient(engine: engine)
+        guard case .video(let metadata) = try await client.fetchMedia(for: media.url) else {
+            Issue.record("트랙으로 해석되지 않음")
+            return
+        }
+        let output = try await client.extract(
+            media.url, options: ExtractOptions(format: .mp3(.kbps320), outputDirectory: try outputDirectory()),
+            fileName: metadata.title
+        )
+        let info = try await AudioProbe.inspect(output, engine: engine)
+        print("[network test] \(media.site.name) \(output.lastPathComponent): \(info), 원본 \(metadata.lossySourceBitrate.map(String.init) ?? "무손실")")
+        #expect(info.codec == "mp3")
+        // Bandcamp는 태그 제목에 "아티스트 - " 없이 곡 이름만 넣는다(yt-dlp `track`).
+        #expect(metadata.title.contains(try #require(info.title)))
+        #expect(abs(info.duration - (metadata.duration ?? 0)) < 2)
+    }
+
+    /// 앨범·세트: 항목 주소로 받는다. SoundCloud 세트는 목록에 제목이 없어 받을 때 사이트 제목으로 저장한다.
+    @Test(arguments: [
+        ("https://jstrecords.bandcamp.com/album/entropy-ep", false),
+        ("https://soundcloud.com/the-concept-band/sets/the-royal-concept-ep", true),
+    ])
+    func extractsPlaylistEntry(_ address: String, _ titlesArePlaceholders: Bool) async throws {
+        let client = YtDlpClient(engine: engine)
+        guard case .playlist(let playlist) = try await client.fetchMedia(for: try MediaURL.parse(address).url) else {
+            Issue.record("재생목록으로 해석되지 않음")
+            return
+        }
+        print("[network test] \(playlist.title): \(playlist.entries.map(\.title))")
+        #expect(playlist.entries.count >= 3)
+        #expect(playlist.entries.allSatisfy { $0.isTitlePlaceholder == titlesArePlaceholders })
+        // SoundCloud 세트의 둘째 트랙은 전체 길이를 받을 수 있는 트랙이다(첫째는 미리 듣기 전용).
+        let entry = playlist.entries[1]
+        let output = try await client.extract(
+            entry.url, options: ExtractOptions(format: .mp3(.kbps192), outputDirectory: try outputDirectory()),
+            fileName: entry.isTitlePlaceholder ? nil : entry.title
+        )
+        let info = try await AudioProbe.inspect(output, engine: engine)
+        print("[network test] \(output.lastPathComponent): \(info)")
+        #expect(output.deletingPathExtension().lastPathComponent == FileNaming.sanitize(info.title ?? ""))
+        #expect(info.duration > 60)
+    }
+
+    /// SoundCloud Go+ 트랙은 미리 듣기(30초)만 있어 받지 않는다: 불러올 때, 세트에서 넣어 받을 때 모두.
+    @Test func rejectsPreviewOnlyTrack() async throws {
+        let url = try MediaURL.parse("https://soundcloud.com/the-concept-band/world-on-fire-1").url
+        let client = YtDlpClient(engine: engine)
+        await #expect(throws: EngineError.previewOnly) { try await client.fetchMedia(for: url) }
+        await #expect(throws: EngineError.previewOnly) {
+            try await client.extract(
+                url, options: ExtractOptions(format: .mp3(.kbps192), outputDirectory: try outputDirectory()), fileName: nil
+            )
+        }
+    }
+
+    @Test func rejectsUserPageBeforeRunningEngine() {
+        #expect(throws: EngineError.channelNotSupported(.soundCloud)) { try MediaURL.parse("https://soundcloud.com/the80m") }
     }
 }

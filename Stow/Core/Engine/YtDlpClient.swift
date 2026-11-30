@@ -22,13 +22,13 @@ struct YtDlpClient: Sendable {
     }
 
     /// 주소를 조회한다(`yt-dlp -J --flat-playlist`). 영상이면 정보를, 재생목록이면 영상 목록을 돌려준다.
-    /// 진행 중·예정 라이브 방송, 빈 재생목록이면 오류를 던진다.
+    /// 진행 중·예정 라이브 방송, 미리 듣기 전용 트랙, 빈 재생목록이면 오류를 던진다.
     func fetchMedia(for url: URL) async throws -> FetchedMedia {
         let engine = activeEngine
         let command = engine.ytDlpCommand(arguments(for: engine).metadata(for: url))
         let result = try await runner.run(command.executable, arguments: command.arguments)
         guard result.termination.isSuccess else {
-            throw YtDlpErrorMapper.map(stderr: result.stderr)
+            throw YtDlpErrorMapper.map(stderr: result.stderr, site: MediaSite(url: url) ?? .youTube)
         }
         let media: FetchedMedia
         do {
@@ -41,6 +41,8 @@ struct YtDlpClient: Sendable {
         switch media {
         case .video(let metadata) where metadata.liveStatus == "is_live" || metadata.liveStatus == "is_upcoming":
             throw EngineError.liveNotSupported
+        case .video(let metadata) where metadata.isPreviewOnly:
+            throw EngineError.previewOnly
         case .playlist(let playlist) where playlist.entries.isEmpty:
             throw EngineError.emptyPlaylist
         default:
@@ -49,6 +51,7 @@ struct YtDlpClient: Sendable {
     }
 
     /// 오디오를 추출해 `options.outputDirectory`에 `<fileName>.<확장자>`로 저장하고 최종 경로를 돌려준다.
+    /// `fileName`이 nil이면(목록에 제목이 없던 항목) 사이트가 알려 준 제목을 쓴다.
     ///
     /// - 작업마다 별도의 임시 폴더에서 내려받고 변환한 뒤 결과만 옮긴다. 같은 폴더의 다른 파일과
     ///   중간 파일 이름이 겹치지 않고, 취소·실패 시 남은 파일을 한 번에 지울 수 있다.
@@ -57,7 +60,7 @@ struct YtDlpClient: Sendable {
     func extract(
         _ url: URL,
         options: ExtractOptions,
-        fileName: String,
+        fileName: String?,
         progress: @escaping @Sendable (ExtractProgress) -> Void = { _ in }
     ) async throws -> URL {
         let workDirectory = try makeWorkDirectory(near: options.outputDirectory)
@@ -80,11 +83,14 @@ struct YtDlpClient: Sendable {
             switch ProgressParser.parse(line) {
             case .progress(let value): progress(value)
             case .outputFile(let path): state.setOutput(path)
+            case .title(let title): state.setTitle(title)
             case nil: break
             }
         }
         guard termination.isSuccess else {
-            throw YtDlpErrorMapper.map(stderr: state.errors, video: options.format.isVideo)
+            throw YtDlpErrorMapper.map(
+                stderr: state.errors, video: options.format.isVideo, site: MediaSite(url: url) ?? .youTube
+            )
         }
 
         guard let outputPath = state.output else { throw EngineError.outputMissing }
@@ -93,7 +99,7 @@ struct YtDlpClient: Sendable {
         return try Self.moveToDestination(
             produced,
             directory: options.outputDirectory,
-            baseName: FileNaming.sanitize(fileName),
+            baseName: FileNaming.sanitize(fileName ?? state.title ?? produced.deletingPathExtension().lastPathComponent),
             // 최고 화질 영상은 받은 스트림에 따라 형식이 정해지므로 결과 파일의 확장자를 쓴다.
             fileExtension: options.format.fileExtension ?? produced.pathExtension
         )
@@ -182,11 +188,14 @@ private final class ExtractState: @unchecked Sendable {
     private let lock = NSLock()
     private var stderrLines: [String] = []
     private var outputPath: String?
+    private var sourceTitle: String?
 
     func appendError(_ line: String) { lock.withLock { stderrLines.append(line) } }
     func setOutput(_ path: String) { lock.withLock { outputPath = path } }
+    func setTitle(_ title: String) { lock.withLock { sourceTitle = title } }
     var errors: [String] { lock.withLock { stderrLines } }
     var output: String? { lock.withLock { outputPath } }
+    var title: String? { lock.withLock { sourceTitle } }
 }
 
 /// 영상 제목으로 파일 이름을 만든다.

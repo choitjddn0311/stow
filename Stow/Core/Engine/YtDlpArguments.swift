@@ -43,6 +43,7 @@ struct YtDlpArguments: Sendable {
             "--progress",
             "--progress-template", ProgressParser.downloadTemplate,
             "--progress-template", ProgressParser.postprocessTemplate,
+            "--print", ProgressParser.titleTemplate,
             "--print", ProgressParser.fileTemplate,
             "--",
             url.absoluteString,
@@ -50,16 +51,25 @@ struct YtDlpArguments: Sendable {
         return arguments
     }
 
+    /// 오디오 선택자: 가장 좋은 오디오, 없으면 가장 좋은 합쳐진 스트림. 미리 듣기 형식(SoundCloud Go+ 트랙의
+    /// 30초 `*_preview`)은 고르지 않는다. 미리 듣기만 있으면 "Requested format is not available"로 실패한다.
+    static let audioSelector = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"
+
+    /// 오디오 파일에 메타데이터를 넣을 때 영상 스트림(내려받은 파일에 들어 있던 커버 이미지)은 뺀다.
+    /// Bandcamp MP3에는 JPEG 커버가 들어 있는데, 번들 ffmpeg는 이미지 파서가 없어 그대로 복사하면 실패한다.
+    /// Stow는 아직 앨범 아트를 넣지 않으므로 빼도 달라지는 것이 없다. 영상 포맷에는 쓰지 않는다.
+    static let audioMetadataArguments = ["--postprocessor-args", "Metadata:-vn"]
+
     /// 포맷별 선택·변환 인자.
     static func formatArguments(for format: OutputFormat) -> [String] {
         switch format {
         case .mp3(let bitrate):
-            ["--format", "bestaudio/best", "--extract-audio", "--audio-format", "mp3",
-             "--audio-quality", "\(bitrate.rawValue)K"]
+            ["--format", audioSelector, "--extract-audio", "--audio-format", "mp3",
+             "--audio-quality", "\(bitrate.rawValue)K"] + audioMetadataArguments
         case .wav:
-            ["--format", "bestaudio/best", "--extract-audio", "--audio-format", "wav"]
+            ["--format", audioSelector, "--extract-audio", "--audio-format", "wav"] + audioMetadataArguments
         case .flac:
-            ["--format", "bestaudio/best", "--extract-audio", "--audio-format", "flac"]
+            ["--format", audioSelector, "--extract-audio", "--audio-format", "flac"] + audioMetadataArguments
         case .video(.mp4, let resolution):
             // H.264 영상(오디오 없는 스트림) + AAC(m4a) 오디오. 나뉜 스트림이 없으면 처음부터 합쳐진 MP4.
             // 다시 인코딩하지 않고 MP4로 합친다. HLS(m3u8)는 고르지 않는다(MPEG-TS를 다시 담는 데

@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// 영상 썸네일(16:9). 불러오는 동안과 불러오지 못했을 때는 자리표시를 보여 주고, 불러오면 부드럽게 나타난다.
+/// 영상 썸네일(16:9, 음악 사이트는 정사각형 앨범 아트). 불러오는 동안과 불러오지 못했을 때는 자리표시를 보여 주고,
+/// 불러오면 부드럽게 나타난다. `site`가 유튜브가 아니면 왼쪽 아래에 사이트 배지를 단다(메인 창, 시안 B).
 struct VideoThumbnail: View {
     let url: URL?
     let width: CGFloat
     var cornerRadius: CGFloat = 6
+    var site: MediaSite? = nil
+    var showsSiteBadge = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -13,21 +16,48 @@ struct VideoThumbnail: View {
                 image.resizable().aspectRatio(contentMode: .fill)
                     .transition(.opacity)
             } else {
-                ThumbnailPlaceholder(symbol: "play.rectangle", width: width)
+                ThumbnailPlaceholder(symbol: site?.isAudioOnly == true ? "music.note" : "play.rectangle", width: width)
             }
         }
-        .modifier(ThumbnailFrame(width: width, cornerRadius: cornerRadius))
+        .modifier(ThumbnailFrame(width: width, cornerRadius: cornerRadius, square: site?.hasSquareArtwork == true))
+        .modifier(SiteBadge(site: showsSiteBadge ? site : nil))
     }
 }
 
-/// 재생목록 자리 그림(썸네일과 같은 크기).
+/// 재생목록(앨범·세트) 자리 그림(썸네일과 같은 크기).
 struct PlaylistThumbnail: View {
     let width: CGFloat
     var cornerRadius: CGFloat = 6
+    var site: MediaSite? = nil
+    var showsSiteBadge = false
 
     var body: some View {
         ThumbnailPlaceholder(symbol: "list.bullet.rectangle", width: width)
-            .modifier(ThumbnailFrame(width: width, cornerRadius: cornerRadius))
+            .modifier(ThumbnailFrame(width: width, cornerRadius: cornerRadius, square: site?.hasSquareArtwork == true))
+            .modifier(SiteBadge(site: showsSiteBadge ? site : nil))
+    }
+}
+
+/// 썸네일 왼쪽 아래 사이트 이름 배지. 유튜브는 지금까지처럼 달지 않는다.
+private struct SiteBadge: ViewModifier {
+    let site: MediaSite?
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottomLeading) {
+            if let site, site != .youTube {
+                // 정사각형 앨범 아트는 폭이 좁아 긴 이름(SoundCloud)이 잘리지 않게 글자를 조금 줄인다.
+                Text(site.name)
+                    .font(.system(size: 9, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 3)
+                    .padding(.vertical, 1.5)
+                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    .padding(3)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 
@@ -46,14 +76,17 @@ private struct ThumbnailPlaceholder: View {
     }
 }
 
+/// 썸네일 틀. 높이는 늘 16:9 기준이라 정사각형 앨범 아트도 행 높이가 같다.
 private struct ThumbnailFrame: ViewModifier {
     let width: CGFloat
     let cornerRadius: CGFloat
+    var square = false
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let height = (width * 9 / 16).rounded()
         content
-            .frame(width: width, height: (width * 9 / 16).rounded())
+            .frame(width: square ? height : width, height: height)
             .clipShape(shape)
             .overlay { shape.strokeBorder(Color(nsColor: .separatorColor)) }
             .accessibilityHidden(true)

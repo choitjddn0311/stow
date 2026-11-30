@@ -100,7 +100,7 @@ struct StowApp: App {
         }
 
         Settings {
-            SettingsView()
+            SettingsView(settings: settings)
         }
 
         Window("오픈소스 라이선스", id: OpenSourceLicensesView.windowID) {

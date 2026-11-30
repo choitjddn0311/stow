@@ -16,10 +16,13 @@ final class ExtractViewModel {
         case failed(EngineError)
     }
 
-    /// 유튜브가 요청을 막았을 때 띄우는 알림창(불러오기 단계). 추출 단계의 차단은 대기열이 띄운다.
+    /// 사이트가 요청을 막았을 때 띄우는 알림창(불러오기 단계). 추출 단계의 차단은 대기열이 띄운다.
     struct RetryAlert: Identifiable, Equatable {
         let id = UUID()
+        let site: MediaSite
         let message: String
+
+        var title: String { site.blockedTitle }
     }
 
     /// 주소 입력란. 붙여 넣거나 입력을 멈추면 `autoFetchDelay` 뒤에 자동으로 불러온다.
@@ -29,6 +32,8 @@ final class ExtractViewModel {
     }
 
     private(set) var state: State = .idle
+    /// 불러온(또는 불러오는 중인) 주소의 사이트
+    private(set) var site: MediaSite?
     /// 재생목록에서 고른 영상 ID
     var selectedEntryIDs: Set<String> = []
     var retryAlert: RetryAlert?
@@ -88,7 +93,23 @@ final class ExtractViewModel {
         }
     }
 
-    var canAddToQueue: Bool { pendingAddCount > 0 }
+    /// 오디오만 제공하는 사이트를 불러왔는데 종류가 "영상"이다. 종류를 몰래 바꾸지 않고 안내하며, 추가할 수 없다.
+    var isVideoUnavailableForSite: Bool {
+        guard let site, site.isAudioOnly, settings.mediaKind == .video else { return false }
+        return stage == .video || stage == .playlist
+    }
+
+    var canAddToQueue: Bool { pendingAddCount > 0 && !isVideoUnavailableForSite }
+
+    /// 원본 음질 안내: 원본이 손실 압축이고, 고른 음질이 원본보다 높을 때(유튜브는 제외).
+    /// 예: "원본 약 160kbps — 더 높게 골라도 음질은 원본과 같습니다"
+    var sourceQualityNote: String? {
+        guard case .video(let metadata) = state, let site, site != .youTube, settings.mediaKind == .audio,
+              let source = metadata.lossySourceBitrate
+        else { return nil }
+        if case .mp3(let bitrate) = settings.audioFormat, bitrate.rawValue <= source { return nil }
+        return "원본 약 \(source)kbps — 더 높게 골라도 음질은 원본과 같습니다"
+    }
 
     /// 추가 버튼 이름. 누르면 바로 추출이 시작되면(진행 중·대기 중인 항목이 없음) "추출",
     /// 다른 영상 뒤에 줄을 서면 "대기열에 추가"라고 부른다.
@@ -119,8 +140,11 @@ final class ExtractViewModel {
         let text = urlText
         let url: URL
         do {
-            url = try YouTubeURL.parse(text)
+            let media = try MediaURL.parse(text, allowsOtherSites: settings.allowsOtherSites)
+            url = media.url
+            site = media.site
         } catch {
+            site = nil
             state = .failed(error)
             return
         }
@@ -148,8 +172,8 @@ final class ExtractViewModel {
             case .failure(let error):
                 let engineError = error as? EngineError ?? .unknown(error.localizedDescription)
                 state = .failed(engineError)
-                if engineError == .blockedByYouTube {
-                    retryAlert = RetryAlert(message: engineError.errorDescription ?? "")
+                if case .blocked(let site) = engineError {
+                    retryAlert = RetryAlert(site: site, message: engineError.errorDescription ?? "")
                 }
             }
         }
@@ -166,10 +190,12 @@ final class ExtractViewModel {
 
     /// 불러온 영상(또는 재생목록에서 고른 영상)을 지금 설정으로 대기열에 넣고 주소란을 비운다.
     func addToQueue() {
+        guard canAddToQueue else { return }
         let options = settings.extractOptions
         switch state {
         case .video(let metadata):
-            guard let url = metadata.webpageURL ?? loadedURLText.flatMap({ try? YouTubeURL.parse($0) }) else { return }
+            let parsed = loadedURLText.flatMap { try? MediaURL.parse($0, allowsOtherSites: true).url }
+            guard let url = metadata.webpageURL ?? parsed else { return }
             queue.add([ExtractQueue.Item(
                 url: url, title: metadata.title, duration: metadata.duration,
                 thumbnailURL: metadata.thumbnailURL, options: options
@@ -177,13 +203,29 @@ final class ExtractViewModel {
         case .playlist(let playlist):
             let items = playlist.entries
                 .filter { selectedEntryIDs.contains($0.id) }
-                .map { ExtractQueue.Item(url: $0.url, title: $0.title, duration: $0.duration, options: options, subfolder: playlist.title) }
+                .map {
+                    ExtractQueue.Item(
+                        url: $0.url, title: $0.title, isTitlePlaceholder: $0.isTitlePlaceholder,
+                        duration: $0.duration, options: options, subfolder: playlist.title
+                    )
+                }
             guard !items.isEmpty else { return }
             queue.add(items)
         default:
             return
         }
         startOver()
+    }
+
+    /// 오디오 전용 사이트 안내의 "오디오로 바꾸기".
+    func switchToAudio() {
+        settings.mediaKind = .audio
+    }
+
+    /// 설정 "다른 사이트도 시도"가 바뀌었을 때: 그 설정 때문에 막혔던 주소를 바로 다시 불러온다.
+    func allowsOtherSitesDidChange() {
+        guard settings.allowsOtherSites, case .failed(.unsupportedSite) = state else { return }
+        fetch()
     }
 
     /// 다른 곳(빠른 추출 패널)에서 이미 불러온 재생목록을 다시 조회하지 않고 보여 준다.
@@ -198,6 +240,7 @@ final class ExtractViewModel {
         // 불러온 주소로 먼저 기록해, 주소란을 바꿀 때 자동 불러오기가 돌지 않게 한다.
         loadedURLText = text
         urlText = text
+        site = try? MediaURL.parse(text, allowsOtherSites: true).site
         showPlaylist(playlist)
     }
 
@@ -233,6 +276,7 @@ final class ExtractViewModel {
         loadedURLText = nil
         urlText = ""
         selectedEntryIDs = []
+        site = nil
         state = .idle
     }
 
@@ -266,6 +310,7 @@ final class ExtractViewModel {
         loadedURLText = nil
         retryAlert = nil
         selectedEntryIDs = []
+        site = nil
         state = .idle
         guard !trimmed.isEmpty else { return }
 

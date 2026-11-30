@@ -40,6 +40,7 @@ final class AppSettings {
         static let bestResolution = "bestResolution"
         static let acceptedNoticeVersion = "acceptedNoticeVersion"
         static let recentOutputDirectories = "recentOutputDirectories"
+        static let allowsOtherSites = "allowsOtherSites"
     }
 
     /// 최근 저장 폴더를 몇 개까지 기억하는지(빠른 추출 패널의 폴더 메뉴)
@@ -130,6 +131,11 @@ final class AppSettings {
         didSet { defaults.set(acceptedNoticeVersion, forKey: Keys.acceptedNoticeVersion) }
     }
 
+    /// 설정 "다른 사이트도 시도(실험적)". 켜면 공식 지원이 아닌 사이트 주소도 엔진에 넘긴다. 기본은 끔.
+    var allowsOtherSites: Bool {
+        didSet { defaults.set(allowsOtherSites, forKey: Keys.allowsOtherSites) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let directory = defaults.string(forKey: Keys.outputDirectory).map { URL(filePath: $0, directoryHint: .isDirectory) }
@@ -147,6 +153,7 @@ final class AppSettings {
         mp4Resolution = Self.storedResolution(defaults, key: Keys.mp4Resolution, for: .mp4)
         bestResolution = Self.storedResolution(defaults, key: Keys.bestResolution, for: .best)
         acceptedNoticeVersion = defaults.integer(forKey: Keys.acceptedNoticeVersion)
+        allowsOtherSites = defaults.bool(forKey: Keys.allowsOtherSites)
     }
 
     private static func storedResolution(_ defaults: UserDefaults, key: String, for format: VideoFormat) -> VideoResolution {

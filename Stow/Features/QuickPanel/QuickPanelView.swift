@@ -20,7 +20,7 @@ struct QuickPanelView: View {
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(.tint)
                     .accessibilityHidden(true)
-                TextField("주소", text: $extract.urlText, prompt: Text("유튜브 영상이나 재생목록 주소를 붙여 넣으세요"))
+                TextField("주소", text: $extract.urlText, prompt: Text("\(MediaSite.officialNames) 주소를 붙여 넣으세요"))
                     .textFieldStyle(.plain)
                     .font(.system(size: 20))
                     .focused($isFieldFocused)
@@ -73,14 +73,24 @@ struct QuickPanelView: View {
 }
 
 /// 종류 전환(오디오·영상). 메인 창 "종류"와 같은 설정이고, 바꾸면 그 종류에서 마지막에 쓴 포맷으로 돌아간다.
+/// 오디오만 제공하는 사이트를 불러왔으면 "영상"을 흐리게 하고 눌러도 바뀌지 않는다(패널은 작아서 안내 문구 대신).
 private struct KindSwitch: View {
     let model: QuickPanelModel
 
     var body: some View {
-        @Bindable var settings = model.extract.settings
-        Picker("종류", selection: $settings.mediaKind) {
+        let settings = model.extract.settings
+        let audioOnly = model.extract.site?.isAudioOnly == true && model.extract.stage != .idle
+        Picker("종류", selection: Binding(
+            get: { settings.mediaKind },
+            set: { kind in
+                if kind == .video, audioOnly { return }
+                settings.mediaKind = kind
+            }
+        )) {
             ForEach(MediaKind.allCases, id: \.self) { kind in
-                Label(kind.displayName, systemImage: kind.symbol).tag(kind)
+                Label(kind.displayName, systemImage: kind.symbol)
+                    .tag(kind)
+                    .selectionDisabled(kind == .video && audioOnly)
             }
         }
         .pickerStyle(.segmented)
@@ -190,21 +200,27 @@ private struct ContentRow: View {
                 .foregroundStyle(.secondary)
         case .video(let metadata):
             MediaSummary(title: metadata.title, titleLineLimit: 1) {
-                VideoThumbnail(url: metadata.thumbnailURL, width: Metrics.compactThumbnailWidth, cornerRadius: 4)
+                VideoThumbnail(
+                    url: metadata.thumbnailURL, width: Metrics.compactThumbnailWidth, cornerRadius: 4, site: extract.site
+                )
             } details: {
-                Text(detail(uploader: metadata.uploader, duration: metadata.duration))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .accessibilityLabel(
-                        [metadata.uploader, metadata.duration.map(DurationFormat.spoken(from:))]
-                            .compactMap { $0 }.joined(separator: ", ")
-                    )
+                if extract.isVideoUnavailableForSite, let site = extract.site {
+                    StatusMessage(.warning, "\(site.name)는 오디오만 제공합니다. 종류를 오디오로 바꿔 주세요.", lineLimit: 1, compact: true)
+                } else {
+                    Text(detail(uploader: metadata.uploader, duration: metadata.duration))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .accessibilityLabel(
+                            [siteName, metadata.uploader, metadata.duration.map(DurationFormat.spoken(from:))]
+                                .compactMap { $0 }.joined(separator: ", ")
+                        )
+                }
             }
             .accessibilityElement(children: .combine)
         case .playlist(let playlist):
             HStack(spacing: Metrics.controlSpacing) {
                 MediaSummary(title: playlist.title, titleLineLimit: 1) {
-                    PlaylistThumbnail(width: Metrics.compactThumbnailWidth, cornerRadius: 4)
+                    PlaylistThumbnail(width: Metrics.compactThumbnailWidth, cornerRadius: 4, site: extract.site)
                 } details: {
                     Text(playlistDetail(playlist))
                         .monospacedDigit()
@@ -218,15 +234,26 @@ private struct ContentRow: View {
         }
     }
 
+    /// 유튜브가 아니면 채널 줄 맨 앞에 붙이는 사이트 이름(패널, 시안 A). 예: "SoundCloud · 80M · 6:37"
+    private var siteName: String? {
+        guard let site = extract.site, site != .youTube else { return nil }
+        return site.name
+    }
+
     private func detail(uploader: String?, duration: TimeInterval?) -> String {
-        [uploader, duration.map(DurationFormat.string(from:))].compactMap { $0 }.joined(separator: " · ")
+        [siteName, uploader, duration.map(DurationFormat.string(from:))].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func playlistDetail(_ playlist: Playlist) -> String {
+        if extract.isVideoUnavailableForSite, let site = extract.site {
+            return "\(site.name)는 오디오만 제공합니다. 종류를 오디오로 바꿔 주세요."
+        }
+        let noun = (extract.site ?? .youTube).itemNoun
         let available = extract.pendingAddCount
         let total = playlist.entries.count
-        let base = available == total ? "영상 \(total)개" : "영상 \(total)개 중 받을 수 있는 \(available)개"
-        return playlist.isTruncated ? base + " (처음 \(Playlist.maxEntries)개까지)" : base
+        let base = available == total ? "\(noun) \(total)개" : "\(noun) \(total)개 중 받을 수 있는 \(available)개"
+        let detail = playlist.isTruncated ? base + " (처음 \(Playlist.maxEntries)개까지)" : base
+        return [siteName, detail].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

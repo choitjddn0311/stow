@@ -28,6 +28,17 @@ struct UISnapshotTests {
 
     private static let validURL = "https://www.youtube.com/watch?v=abc12345678"
 
+    private static let soundCloudURL = "https://soundcloud.com/the80m/the-following"
+    private static let soundCloudTrack = VideoMetadata(
+        id: "343609555", title: "The Following", duration: 397, uploader: "80M",
+        webpageURL: URL(string: soundCloudURL), audioBitrate: 160, audioCodec: "mp4a.40.2", formatID: "hls_aac_160k"
+    )
+    private static let bandcampAlbum = Playlist(id: "entropy-ep", title: "\"Entropy\" EP", entries: [
+        PlaylistEntry(id: "1", title: "Entropy", duration: nil, url: URL(string: "https://jstrecords.bandcamp.com/track/entropy")!),
+        PlaylistEntry(id: "2", title: "Entropy (RoughMath Remix)", duration: nil, url: URL(string: "https://jstrecords.bandcamp.com/track/b")!),
+        PlaylistEntry(id: "3", title: "Entropy (Aaronic Remix)", duration: nil, url: URL(string: "https://jstrecords.bandcamp.com/track/c")!),
+    ])
+
     /// 메인 창: 상태 × (기본 폭·최소 폭) × (라이트·다크)
     @Test(arguments: MainState.allCases)
     func mainWindowRenders(state: MainState) async throws {
@@ -44,7 +55,7 @@ struct UISnapshotTests {
     }
 
     /// 빠른 추출 패널: 상태 × (라이트·다크)
-    @Test(arguments: [MainState.idle, .fetching, .video, .playlist, .failed, .videoMode])
+    @Test(arguments: [MainState.idle, .fetching, .video, .playlist, .failed, .videoMode, .soundCloud, .soundCloudVideo, .bandcampAlbum])
     func quickPanelRenders(state: MainState) async throws {
         for dark in [false, true] {
             let fixture = try await Fixture.make(state)
@@ -77,6 +88,10 @@ struct UISnapshotTests {
             #expect(Self.distinctColorCount(in: noticeImage) > 10, "이용 고지 화면이 비어 있음")
             Self.save(noticeImage, name: "notice-\(suffix)")
 
+            let sites = try await Self.render(SiteSettings(settings: settings), width: 460, height: 420, dark: dark)
+            #expect(Self.distinctColorCount(in: sites) > 10, "사이트 설정 화면이 비어 있음")
+            Self.save(sites, name: "settings-sites-\(suffix)")
+
             let licenses = try await Self.render(OpenSourceLicensesView(), width: 760, height: 540, dark: dark)
             #expect(Self.distinctColorCount(in: licenses) > 10)
             Self.save(licenses, name: "licenses-\(suffix)")
@@ -88,7 +103,7 @@ struct UISnapshotTests {
         #expect(EngineError.unknown("x").isWorthRetrying)
         #expect(!EngineError.invalidURL.isWorthRetrying)
         #expect(!EngineError.privateVideo.isWorthRetrying)
-        #expect(!EngineError.channelNotSupported.isWorthRetrying)
+        #expect(!EngineError.channelNotSupported(.youTube).isWorthRetrying)
         #expect(!EngineError.launchFailed(executable: "yt-dlp", code: 13).isWorthRetrying)
         #expect(!EngineError.missingComponent("bin").isWorthRetrying)
     }
@@ -106,6 +121,8 @@ struct UISnapshotTests {
         case idle, fetching, video, playlist, failed, queue, paused
         /// 종류를 영상으로 바꾼 상태 + 영상 항목을 받는 대기열
         case videoMode
+        /// SoundCloud 트랙(원본 음질 안내) / 종류가 영상인 채로 SoundCloud(오디오 전용 안내) / Bandcamp 앨범 / 지원 안 하는 사이트
+        case soundCloud, soundCloudVideo, bandcampAlbum, unsupportedSite
     }
 
     private struct Fixture {
@@ -184,6 +201,20 @@ struct UISnapshotTests {
                     try? await Task.sleep(for: .milliseconds(10))
                 }
                 #expect(queue.items[1].status == .running, "영상 받는 중 상태를 만들지 못함")
+            case .soundCloud, .soundCloudVideo:
+                if state == .soundCloudVideo { settings.select(.video(.mp4, .p1080)) }
+                engine.media = .success(.video(soundCloudTrack))
+                model.urlText = soundCloudURL
+                model.fetch()
+                await model.waitForTask()
+            case .bandcampAlbum:
+                engine.media = .success(.playlist(bandcampAlbum))
+                model.urlText = "https://jstrecords.bandcamp.com/album/entropy-ep"
+                model.fetch()
+                await model.waitForTask()
+            case .unsupportedSite:
+                model.urlText = "https://vimeo.com/123456"
+                model.fetch()
             case .paused:
                 queue.add([item("blocked 막힌 곡"), item("대기 중인 곡")])
                 for _ in 0..<300 where !queue.isPaused {
@@ -278,14 +309,15 @@ private final class SnapshotEngine: AudioExtracting, @unchecked Sendable {
     }
 
     func extract(
-        _ url: URL, options: ExtractOptions, fileName: String,
+        _ url: URL, options: ExtractOptions, fileName: String?,
         progress: @escaping @Sendable (ExtractProgress) -> Void
     ) async throws -> URL {
+        let fileName = fileName ?? ""
         if fileName.hasPrefix("done") {
             return options.outputDirectory.appending(path: "\(fileName).\(options.format.fileExtension ?? "mp4")")
         }
         if fileName.hasPrefix("fail") { throw EngineError.network }
-        if fileName.hasPrefix("blocked") { throw EngineError.blockedByYouTube }
+        if fileName.hasPrefix("blocked") { throw EngineError.blocked(.youTube) }
         // 영상은 오디오 스트림을 받는 단계(영상은 이미 받음)로 보여 준다.
         progress(.downloading(
             fraction: 0.42, bytesPerSecond: 1_200_000, secondsRemaining: 18,

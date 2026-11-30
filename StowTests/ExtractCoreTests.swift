@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import Stow
 
-struct YouTubeURLTests {
+struct MediaURLTests {
     @Test(arguments: [
         "https://www.youtube.com/watch?v=abc123",
         "https://youtube.com/watch?v=abc123&list=PL1",
@@ -16,28 +16,27 @@ struct YouTubeURLTests {
         "https://youtu.be/playlist",  // youtu.be는 영상 ID만 온다
     ])
     func acceptsYouTubeURLs(_ input: String) throws {
-        let url = try YouTubeURL.parse(input)
-        #expect(url.scheme == "https" || url.scheme == "http")
+        let media = try MediaURL.parse(input)
+        #expect(media.url.scheme == "https" || media.url.scheme == "http")
+        #expect(media.site == .youTube)
     }
 
     @Test(arguments: [
         "",
         "abc",
         "https://www.youtube.com/",
-        "https://example.com/watch?v=abc123",
-        "https://notyoutube.com/watch?v=abc123",
-        "https://youtube.com.evil.com/watch?v=abc123",
         "ftp://youtube.com/watch?v=abc123",
         "file:///Users/me/youtube.com/a",
     ])
     func rejectsOtherInput(_ input: String) {
-        #expect(throws: EngineError.invalidURL) { try YouTubeURL.parse(input) }
+        #expect(throws: EngineError.invalidURL) { try MediaURL.parse(input) }
+        #expect(throws: EngineError.invalidURL) { try MediaURL.parse(input, allowsOtherSites: true) }
     }
 
     /// 재생목록 주소는 받는다(영상을 골라 대기열에 넣는다).
     @Test func acceptsPlaylistURL() throws {
-        let url = try YouTubeURL.parse("https://www.youtube.com/playlist?list=PL123")
-        #expect(url.path == "/playlist")
+        let media = try MediaURL.parse("https://www.youtube.com/playlist?list=PL123")
+        #expect(media.url.path == "/playlist")
     }
 
     /// 채널 주소는 yt-dlp를 실행하기 전에 거부한다.
@@ -49,7 +48,55 @@ struct YouTubeURLTests {
         "https://www.youtube.com/user/name",
     ])
     func rejectsChannelPages(_ input: String) {
-        #expect(throws: EngineError.channelNotSupported) { try YouTubeURL.parse(input) }
+        #expect(throws: EngineError.channelNotSupported(.youTube)) { try MediaURL.parse(input) }
+    }
+
+    @Test(arguments: [
+        ("https://soundcloud.com/the80m/the-following", MediaSite.soundCloud),
+        ("soundcloud.com/the80m/the-following?in=x/sets/y", .soundCloud),
+        ("https://m.soundcloud.com/the80m/the-following", .soundCloud),
+        ("https://soundcloud.com/the-concept-band/sets/the-royal-concept-ep", .soundCloud),
+        ("https://on.soundcloud.com/AbCd1", .soundCloud),
+        ("https://jstrecords.bandcamp.com/album/entropy-ep", .bandcamp),
+        ("http://benprunty.bandcamp.com/track/lanius-battle", .bandcamp),
+    ])
+    func acceptsMusicSites(_ input: String, _ site: MediaSite) throws {
+        #expect(try MediaURL.parse(input).site == site)
+    }
+
+    /// 사용자·아티스트 전체 페이지는 유튜브 채널처럼 받지 않는다.
+    @Test(arguments: [
+        ("https://soundcloud.com/the80m", MediaSite.soundCloud),
+        ("https://soundcloud.com/the80m/tracks", .soundCloud),
+        ("https://soundcloud.com/the80m/sets", .soundCloud),
+        ("https://jstrecords.bandcamp.com/", .bandcamp),
+        ("https://jstrecords.bandcamp.com/music", .bandcamp),
+        ("https://bandcamp.com/discover", .bandcamp),
+    ])
+    func rejectsArtistPages(_ input: String, _ site: MediaSite) {
+        #expect(throws: EngineError.channelNotSupported(site)) { try MediaURL.parse(input) }
+    }
+
+    /// 공식 지원이 아닌 사이트는 실험적 설정을 켰을 때만 받는다. 비슷한 이름의 도메인은 다른 사이트다.
+    @Test(arguments: [
+        ("https://vimeo.com/123", "vimeo.com"),
+        ("https://www.example.com/watch?v=abc123", "example.com"),
+        ("https://notyoutube.com/watch?v=abc123", "notyoutube.com"),
+        ("https://youtube.com.evil.com/watch?v=abc123", "youtube.com.evil.com"),
+        ("https://soundcloud.com.evil.com/a/b", "soundcloud.com.evil.com"),
+    ])
+    func otherSitesNeedExperimentalSetting(_ input: String, _ host: String) throws {
+        #expect(throws: EngineError.unsupportedSite(host)) { try MediaURL.parse(input) }
+        #expect(try MediaURL.parse(input, allowsOtherSites: true).site == .other(host: host))
+    }
+
+    @Test func siteNamesAndMessages() {
+        #expect(MediaSite.officialNames == "유튜브·SoundCloud·Bandcamp")
+        #expect(MediaSite.youTube.blockedTitle == "유튜브가 요청을 막았습니다")
+        #expect(MediaSite.other(host: "vimeo.com").blockedTitle == "vimeo.com 사이트가 요청을 막았습니다")
+        #expect(EngineError.unsupportedSite("vimeo.com").errorDescription
+            == "아직 지원하지 않는 사이트입니다(vimeo.com). 유튜브·SoundCloud·Bandcamp 주소를 넣어 주세요.")
+        #expect(MediaSite.soundCloud.isAudioOnly && MediaSite.bandcamp.isAudioOnly && !MediaSite.youTube.isAudioOnly)
     }
 }
 
@@ -111,7 +158,7 @@ struct YtDlpErrorMapperTests {
     @Test(arguments: [
         ("ERROR: [youtube] abc: Private video. Sign in if you've been granted access to this video", EngineError.privateVideo),
         ("ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users.", .ageRestricted),
-        ("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser", .blockedByYouTube),
+        ("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser", .blocked(.youTube)),
         ("ERROR: [youtube] abc: Join this channel to get access to members-only content like this video", .loginRequired),
         ("ERROR: [youtube] abc: Video unavailable. This video has been removed by the uploader", .videoUnavailable),
         ("ERROR: [youtube] abc: The uploader has not made this video available in your country", .videoUnavailable),
@@ -122,12 +169,22 @@ struct YtDlpErrorMapperTests {
         ("ERROR: unable to write data: [Errno 28] No space left on device", .diskFull),
         ("ERROR: unable to open for writing: [Errno 13] Permission denied: '/x.part'", .permissionDenied),
         ("ERROR: Postprocessing: audio conversion failed: Error opening output files", .conversionFailed),
-        ("ERROR: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests", .blockedByYouTube),
-        ("ERROR: unable to download video data: HTTP Error 403: Forbidden", .blockedByYouTube),
-        ("ERROR: [youtube] abc: Video unavailable. This content isn’t available, try again later.", .blockedByYouTube),
+        ("ERROR: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests", .blocked(.youTube)),
+        ("ERROR: unable to download video data: HTTP Error 403: Forbidden", .blocked(.youTube)),
+        ("ERROR: [youtube] abc: Video unavailable. This content isn’t available, try again later.", .blocked(.youTube)),
     ])
     func mapsKnownErrors(_ line: String, _ expected: EngineError) {
         #expect(YtDlpErrorMapper.map(stderr: ["WARNING: ignore me", line]) == expected)
+    }
+
+    /// 차단 문구에는 요청한 사이트를 넣는다. SoundCloud에서 오디오 형식이 없으면 미리 듣기 전용 트랙이다.
+    @Test func usesRequestedSite() {
+        let tooMany = ["ERROR: [soundcloud] 1: Unable to download JSON metadata: HTTP Error 429: Too Many Requests"]
+        #expect(YtDlpErrorMapper.map(stderr: tooMany, site: .soundCloud) == .blocked(.soundCloud))
+        let noFormat = ["ERROR: [soundcloud] 75206121: Requested format is not available. Use --list-formats for a list of available formats"]
+        #expect(YtDlpErrorMapper.map(stderr: noFormat, site: .soundCloud) == .previewOnly)
+        #expect(YtDlpErrorMapper.map(stderr: noFormat, site: .bandcamp) == .noAudioFormat)
+        #expect(YtDlpErrorMapper.map(stderr: noFormat, video: true, site: .soundCloud) == .noVideoFormat)
     }
 
     @Test func keepsUnknownMessage() {
@@ -363,5 +420,93 @@ struct FileNamingTests {
 private extension Array where Element == String {
     func containsPair(_ pair: [String]) -> Bool {
         indices.dropLast().contains { self[$0] == pair[0] && self[$0 + 1] == pair[1] }
+    }
+}
+
+/// SoundCloud·Bandcamp의 `yt-dlp -J --flat-playlist` 결과(2026-12-01 번들 yt-dlp 2026.10.26 실제 출력에서 필요한 값만 뽑음).
+struct MusicSiteDecodingTests {
+    @Test func soundCloudTrackHasLossySourceBitrate() throws {
+        let json = """
+        {"_type": "video", "id": "343609555", "title": "The Following", "uploader": "80M", "duration": 397.175,
+         "thumbnail": "https://i1.sndcdn.com/artworks-000243916348-ktoo7d-original.jpg",
+         "webpage_url": "https://soundcloud.com/the80m/the-following", "abr": 160, "acodec": "mp4a.40.2",
+         "format_id": "hls_aac_160k", "extractor_key": "Soundcloud"}
+        """
+        let metadata = try JSONDecoder().decode(VideoMetadata.self, from: Data(json.utf8))
+        #expect(metadata.uploader == "80M")
+        #expect(metadata.lossySourceBitrate == 160)
+        #expect(!metadata.isPreviewOnly)
+    }
+
+    /// 무료 트랙은 무손실 원본(ALAC)이라 원본 음질 안내를 하지 않는다.
+    @Test func bandcampLosslessTrackHasNoSourceBitrate() throws {
+        let json = #"{"_type": "video", "id": "2650410135", "title": "Lanius", "abr": null, "acodec": "alac", "format_id": "falac"}"#
+        let metadata = try JSONDecoder().decode(VideoMetadata.self, from: Data(json.utf8))
+        #expect(metadata.lossySourceBitrate == nil)
+    }
+
+    /// Go+ 트랙은 30초 미리 듣기 형식만 있다.
+    @Test func soundCloudPreviewOnlyTrack() throws {
+        let json = #"{"_type": "video", "id": 75206121, "title": "World On Fire", "duration": 30.0, "format_id": "http_mp3_0_0_preview"}"#
+        let metadata = try JSONDecoder().decode(VideoMetadata.self, from: Data(json.utf8))
+        #expect(metadata.id == "75206121")  // 숫자 ID도 받는다
+        #expect(metadata.isPreviewOnly)
+    }
+
+    /// Bandcamp 앨범: 항목은 트랙 주소(`url`)를 그대로 쓰고, ID는 숫자다.
+    @Test func bandcampAlbumUsesEntryURLs() throws {
+        let json = """
+        {"_type": "playlist", "id": "entropy-ep", "title": "\\"Entropy\\" EP", "playlist_count": 3, "extractor_key": "BandcampAlbum",
+         "entries": [
+          {"_type": "url", "id": "1317106790", "title": "Entropy", "url": "https://jstrecords.bandcamp.com/track/entropy", "ie_key": "Bandcamp"},
+          {"_type": "url", "id": "507884965", "title": "Entropy (RoughMath Remix)", "url": "https://jstrecords.bandcamp.com/track/entropy-roughmath-remix", "ie_key": "Bandcamp"},
+          {"_type": "url", "id": 2350421365, "title": "Entropy (Aaronic Remix)", "url": "https://jstrecords.bandcamp.com/track/entropy-aaronic-remix", "ie_key": "Bandcamp"},
+          {"_type": "url", "id": "1", "title": "주소 없음", "ie_key": "Bandcamp"},
+          {"_type": "url", "id": "2", "title": "하위 앨범", "url": "https://x.bandcamp.com/album/y", "ie_key": "BandcampAlbum"}
+         ]}
+        """
+        let media = try JSONDecoder().decode(FetchedMedia.self, from: Data(json.utf8))
+        guard case .playlist(let playlist) = media else { Issue.record("재생목록으로 해석되지 않음"); return }
+        #expect(playlist.title == "\"Entropy\" EP")
+        #expect(playlist.entries.map(\.id) == ["1317106790", "507884965", "2350421365"])
+        #expect(playlist.entries[1].url == URL(string: "https://jstrecords.bandcamp.com/track/entropy-roughmath-remix"))
+        #expect(playlist.entries.allSatisfy { !$0.isTitlePlaceholder && $0.duration == nil })
+    }
+
+    /// SoundCloud 세트: 항목(`url_transparent`)에 제목이 없어 주소 끝부분을 임시 제목으로 쓴다.
+    @Test func soundCloudSetEntriesHavePlaceholderTitles() throws {
+        let json = """
+        {"_type": "playlist", "id": "2284613", "title": "The Royal Concept EP", "uploader": "The Royal Concept", "playlist_count": 2,
+         "extractor_key": "SoundcloudSet", "entries": [
+          {"album": "The Royal Concept EP", "ie_key": "Soundcloud", "id": "75206121", "_type": "url_transparent",
+           "url": "https://soundcloud.com/the-concept-band/world-on-fire-1"},
+          {"ie_key": "Soundcloud", "id": "47127625", "_type": "url_transparent",
+           "url": "https://soundcloud.com/the-concept-band/gimme-twice-mastered"},
+          {"ie_key": "Soundcloud", "id": "47127631", "_type": "url_transparent",
+           "url": "https://api-v2.soundcloud.com/tracks/47127631"}
+         ]}
+        """
+        let media = try JSONDecoder().decode(FetchedMedia.self, from: Data(json.utf8))
+        guard case .playlist(let playlist) = media else { Issue.record("재생목록으로 해석되지 않음"); return }
+        #expect(playlist.entries.map(\.title) == ["world-on-fire-1", "gimme-twice-mastered", "제목 없음"])
+        #expect(playlist.entries.allSatisfy { $0.isTitlePlaceholder })
+        #expect(playlist.entries[0].url == URL(string: "https://soundcloud.com/the-concept-band/world-on-fire-1"))
+    }
+
+    @Test func parsesTitleLine() {
+        #expect(ProgressParser.parse("[stow:title] World On Fire (Re-Mastered)") == .title("World On Fire (Re-Mastered)"))
+        #expect(ProgressParser.parse("[stow:title] NA") == nil)
+    }
+
+    /// 오디오는 미리 듣기 형식을 고르지 않고, 받기 전에 제목을 출력한다.
+    @Test func audioArgumentsSkipPreviewsAndPrintTitle() throws {
+        let arguments = YtDlpArguments(engine: try EngineLocator.bundled())
+            .extract(URL(string: "https://soundcloud.com/a/b")!, format: .mp3(.kbps320), workDirectory: URL(filePath: "/tmp/w"))
+        #expect(arguments.containsPair(["--format", "bestaudio[format_id!*=preview]/best[format_id!*=preview]"]))
+        #expect(arguments.containsPair(["--print", ProgressParser.titleTemplate]))
+        #expect(arguments.containsPair(["--postprocessor-args", "Metadata:-vn"]))
+        let video = YtDlpArguments(engine: try EngineLocator.bundled())
+            .extract(URL(string: "https://youtu.be/abc")!, format: .video(.mp4, .p1080), workDirectory: URL(filePath: "/tmp/w"))
+        #expect(!video.contains("--postprocessor-args"))
     }
 }

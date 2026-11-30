@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 
 /// 추출 화면(디자인 A안 "시스템 설정형", Apple HIG 기준).
-/// 묶음 상자(grouped Form): "영상"(주소·불러온 영상) → "재생목록 영상"(재생목록일 때 고르기) → "출력" → "대기열".
+/// 묶음 상자(grouped Form): "영상·음악"(주소·불러온 항목) → "재생목록 영상"·"앨범 트랙"(재생목록일 때 고르기) → "출력" → "대기열".
 /// 아래 고정 바: 대기열 요약과 추출(다른 영상이 추출 중이면 "대기열에 추가") 버튼.
 struct ExtractView: View {
     @Bindable var model: ExtractViewModel
     @Bindable var queue: ExtractQueue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openSettings) private var openSettings
     /// 창을 열면 주소란에 바로 입력할 수 있게 한다.
     @FocusState private var isURLFocused: Bool
 
@@ -18,14 +19,21 @@ struct ExtractView: View {
 
     var body: some View {
         Form {
-            Section("영상") {
+            Section("영상·음악") {
                 urlRow
                 statusRow
+                if model.isVideoUnavailableForSite, let site = model.site {
+                    HStack(spacing: Metrics.controlSpacing) {
+                        StatusMessage(.warning, "\(site.name)는 오디오만 제공합니다. 종류를 \"오디오\"로 바꾸면 받을 수 있습니다.")
+                        Spacer(minLength: 0)
+                        Button("오디오로 바꾸기") { model.switchToAudio() }
+                    }
+                }
             }
             if case .playlist(let playlist) = model.state {
-                PlaylistSection(playlist: playlist, model: model)
+                PlaylistSection(playlist: playlist, site: model.site ?? .youTube, model: model)
             }
-            OutputSection(settings: model.settings)
+            OutputSection(settings: model.settings, sourceQualityNote: model.sourceQualityNote)
             if !queue.items.isEmpty {
                 QueueSection(queue: queue)
             }
@@ -39,7 +47,7 @@ struct ExtractView: View {
                     .padding(.vertical, 12)
                     .frame(minHeight: 60)
                     .alert(
-                        "유튜브가 요청을 막았습니다",
+                        queue.blockedAlert?.title ?? MediaSite.youTube.blockedTitle,
                         isPresented: Binding(get: { queue.blockedAlert != nil }, set: { if !$0 { queue.blockedAlert = nil } }),
                         presenting: queue.blockedAlert
                     ) { _ in
@@ -55,8 +63,9 @@ struct ExtractView: View {
         .animation(Motion.stateChange(reduceMotion: reduceMotion), value: model.stage)
         .animation(Motion.stateChange(reduceMotion: reduceMotion), value: queue.items.count)
         .onAppear { isURLFocused = true }
+        .onChange(of: model.settings.allowsOtherSites) { model.allowsOtherSitesDidChange() }
         .alert(
-            "유튜브가 요청을 막았습니다",
+            model.retryAlert?.title ?? MediaSite.youTube.blockedTitle,
             isPresented: Binding(get: { model.retryAlert != nil }, set: { if !$0 { model.retryAlert = nil } }),
             presenting: model.retryAlert
         ) { _ in
@@ -71,7 +80,7 @@ struct ExtractView: View {
 
     /// 주소를 붙여 넣으면 자동으로 불러온다(별도 버튼 없음). Return은 바로 불러오거나, 불러온 뒤에는 대기열에 추가한다.
     private var urlRow: some View {
-        TextField(text: $model.urlText, prompt: Text("유튜브 영상·재생목록 주소를 붙여 넣으세요")) {
+        TextField(text: $model.urlText, prompt: Text("\(MediaSite.officialNames) 주소를 붙여 넣으세요")) {
             Label {
                 Text("주소")
             } icon: {
@@ -88,7 +97,7 @@ struct ExtractView: View {
     private var statusRow: some View {
         switch model.state {
         case .idle:
-            StatusMessage(.info, "주소를 붙여 넣으면 영상 정보를 자동으로 불러옵니다. 재생목록은 영상을 골라 담을 수 있습니다.")
+            StatusMessage(.info, "주소를 붙여 넣으면 정보를 자동으로 불러옵니다. 재생목록·앨범은 골라 담을 수 있습니다.")
         case .fetching:
             // 불러온 뒤와 같은 크기의 자리표시를 보여 줘, 영상 정보가 나타날 때 아래 내용이 밀리지 않는다.
             HStack(spacing: Metrics.controlSpacing) {
@@ -107,23 +116,38 @@ struct ExtractView: View {
             HStack(spacing: Metrics.controlSpacing) {
                 StatusMessage(error: error)
                 Spacer(minLength: 0)
-                // 유튜브 차단은 알림창이 "다시 시도"를 띄우므로 여기서는 보여 주지 않는다.
-                if error.isWorthRetrying, error != .blockedByYouTube, model.canFetch {
+                // 사이트 차단은 알림창이 "다시 시도"를 띄우므로 여기서는 보여 주지 않는다.
+                if case .unsupportedSite = error {
+                    Button("다른 사이트도 시도하기…") { openSiteSettings() }
+                } else if error.isWorthRetrying, !error.isBlocked, model.canFetch {
                     Button("다시 시도") { model.retryFetch() }
                 }
             }
         case .video(let metadata):
-            VideoRow(metadata: metadata)
+            VideoRow(metadata: metadata, site: model.site)
         case .playlist(let playlist):
-            PlaylistHeaderRow(playlist: playlist, model: model)
+            PlaylistHeaderRow(playlist: playlist, site: model.site ?? .youTube, model: model)
         }
+    }
+
+    /// 설정 창을 사이트 탭으로 연다(실험적 설정을 켜면 같은 주소를 바로 다시 불러온다).
+    private func openSiteSettings() {
+        UserDefaults.standard.set(SettingsView.Tab.sites.rawValue, forKey: SettingsView.Tab.storageKey)
+        NSApp.activate()
+        openSettings()
     }
 
     // MARK: - 하단 바
 
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            summary
+            if model.isVideoUnavailableForSite {
+                Text("영상이 없는 사이트입니다")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                summary
+            }
             Spacer(minLength: 8)
             if model.stage == .video || model.stage == .playlist {
                 Button {
@@ -144,7 +168,7 @@ struct ExtractView: View {
     private var summary: some View {
         if queue.isPaused, queue.waitingCount > 0 || queue.failedCount > 0 {
             HStack(spacing: Metrics.controlSpacing) {
-                StatusMessage(.warning, "유튜브가 요청을 막아 대기열을 멈췄습니다.", lineLimit: 1)
+                StatusMessage(.warning, "\((queue.pausedBy ?? .youTube).blockedSubject) 요청을 막아 대기열을 멈췄습니다.", lineLimit: 1)
                 Button("재개") { queue.resume() }
             }
         } else if !queue.items.isEmpty {
@@ -172,22 +196,23 @@ struct ExtractView: View {
 
 // MARK: - 재생목록
 
-/// 재생목록 제목·영상 수와 전체 선택.
+/// 재생목록 제목·항목 수와 전체 선택.
 private struct PlaylistHeaderRow: View {
     let playlist: Playlist
+    let site: MediaSite
     @Bindable var model: ExtractViewModel
 
     var body: some View {
         HStack(spacing: Metrics.controlSpacing) {
             MediaSummary(title: playlist.title, selectableTitle: true) {
-                PlaylistThumbnail(width: Metrics.thumbnailWidth)
+                PlaylistThumbnail(width: Metrics.thumbnailWidth, site: site, showsSiteBadge: true)
             } details: {
-                Text("영상 \(playlist.entries.count)개 · \(model.pendingAddCount)개 선택")
+                Text("\(site.itemNoun) \(playlist.entries.count)개 · \(model.pendingAddCount)개 선택")
                     .monospacedDigit()
                 if playlist.isTruncated {
                     StatusMessage(
                         .warning,
-                        "영상이 많아 처음 \(playlist.entries.count)개만 불러왔습니다(전체 \(playlist.totalCount ?? 0)개).",
+                        "\(site.itemNoun)이 많아 처음 \(playlist.entries.count)개만 불러왔습니다(전체 \(playlist.totalCount ?? 0)개).",
                         compact: true
                     )
                 }
@@ -203,9 +228,10 @@ private struct PlaylistHeaderRow: View {
     }
 }
 
-/// 재생목록 영상 고르기(체크박스).
+/// 재생목록 영상(앨범·세트 트랙) 고르기(체크박스). 음악 사이트는 트랙 번호를 앞에 보인다(저장 이름에는 붙이지 않음).
 private struct PlaylistSection: View {
     let playlist: Playlist
+    let site: MediaSite
     @Bindable var model: ExtractViewModel
 
     /// 선택 여부는 체크박스가 알리므로 길이나 "볼 수 없음"만 덧붙인다.
@@ -215,13 +241,20 @@ private struct PlaylistSection: View {
     }
 
     var body: some View {
-        Section("재생목록 영상") {
-            ForEach(playlist.entries) { entry in
+        Section(site.playlistEntriesTitle) {
+            ForEach(Array(playlist.entries.enumerated()), id: \.element.id) { index, entry in
                 Toggle(isOn: Binding(
                     get: { model.selectedEntryIDs.contains(entry.id) },
                     set: { _ in model.toggleEntry(entry.id) }
                 )) {
                     HStack {
+                        if site.isAudioOnly {
+                            Text("\(index + 1)")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .frame(minWidth: 18, alignment: .trailing)
+                                .accessibilityHidden(true)
+                        }
                         Text(entry.title)
                             .lineLimit(1)
                             .foregroundStyle(entry.isUnavailable ? .secondary : .primary)
@@ -429,13 +462,14 @@ enum ProgressText {
 
 // MARK: - 공통 하위 화면
 
-/// 불러온 영상: 썸네일 + 제목·채널·길이.
+/// 불러온 영상·트랙: 썸네일(유튜브가 아니면 사이트 배지) + 제목·채널·길이.
 private struct VideoRow: View {
     let metadata: VideoMetadata
+    let site: MediaSite?
 
     var body: some View {
         MediaSummary(title: metadata.title, selectableTitle: true) {
-            VideoThumbnail(url: metadata.thumbnailURL, width: Metrics.thumbnailWidth)
+            VideoThumbnail(url: metadata.thumbnailURL, width: Metrics.thumbnailWidth, site: site, showsSiteBadge: true)
         } details: {
             if let uploader = metadata.uploader {
                 Text(uploader).lineLimit(1)
@@ -448,12 +482,16 @@ private struct VideoRow: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
+        // 썸네일 배지는 화면 읽기에서 빠지므로 사이트 이름을 따로 읽어 준다.
+        .accessibilityValue(site.map { $0 == .youTube ? "" : $0.name } ?? "")
     }
 }
 
 /// "출력" 섹션: 종류 · 포맷 · 음질(해상도) · 저장 위치. 대기열에 넣을 때의 값이 그 항목에 고정된다.
 private struct OutputSection: View {
     @Bindable var settings: AppSettings
+    /// 원본 음질 안내(음질 줄 아래). 예: "원본 약 160kbps — 더 높게 골라도 음질은 원본과 같습니다"
+    var sourceQualityNote: String?
 
     var body: some View {
         Section {
@@ -529,6 +567,9 @@ private struct OutputSection: View {
                 qualityLabel
             }
         }
+        if let sourceQualityNote {
+            StatusMessage(.info, sourceQualityNote)
+        }
     }
 
     @ViewBuilder
@@ -584,11 +625,15 @@ extension EngineError {
     /// (`launchFailed`·`missingComponent`: 앱을 다시 설치해야 함)는 다시 해도 같다.
     var isWorthRetrying: Bool {
         switch self {
-        case .network, .blockedByYouTube, .metadataUnreadable, .unknown:
+        case .network, .blocked, .metadataUnreadable, .unknown:
             true
         default:
             false
         }
+    }
+
+    var isBlocked: Bool {
+        if case .blocked = self { true } else { false }
     }
 }
 
