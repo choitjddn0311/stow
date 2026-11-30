@@ -159,6 +159,15 @@ enum YtDlpErrorMapper {
             return .unknown(tail.joined(separator: "\n"))
         }
         let message = errors.joined(separator: "\n")
+        // 유튜브의 차단 신호(봇 확인, 403, "This content isn't available")는 다른 사이트에서는 뜻이 다르다.
+        // 다른 사이트는 429(요청 과다)만 차단으로 보고, 403은 지역 제한·삭제 등 그 항목만의 문제로 본다
+        // (대기열 전체를 멈추지 않게).
+        if site != .youTube {
+            if ["HTTP Error 429", "Too Many Requests"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
+                return .blocked(site)
+            }
+            if message.localizedCaseInsensitiveContains("HTTP Error 403") { return .videoUnavailable }
+        }
         if message.localizedCaseInsensitiveContains("Requested format is not available") {
             if video { return .noVideoFormat }
             // SoundCloud는 받을 수 있는 트랙이면 항상 전체 오디오가 있다. 오디오 선택자가 미리 듣기를 빼서
@@ -166,7 +175,10 @@ enum YtDlpErrorMapper {
             if site == .soundCloud { return .previewOnly }
         }
         for rule in rules where rule.patterns.contains(where: { message.localizedCaseInsensitiveContains($0) }) {
-            if case .blocked = rule.error { return .blocked(site) }
+            if case .blocked = rule.error {
+                // 남은 차단 규칙(봇 확인·"content isn't available")은 유튜브 전용이다.
+                guard site == .youTube else { continue }
+            }
             return rule.error
         }
         return .unknown(message)

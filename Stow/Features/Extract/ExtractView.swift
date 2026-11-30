@@ -242,7 +242,8 @@ private struct PlaylistSection: View {
 
     var body: some View {
         Section(site.playlistEntriesTitle) {
-            ForEach(Array(playlist.entries.enumerated()), id: \.element.id) { index, entry in
+            ForEach(playlist.entries.indices, id: \.self) { index in
+                let entry = playlist.entries[index]
                 Toggle(isOn: Binding(
                     get: { model.selectedEntryIDs.contains(entry.id) },
                     set: { _ in model.toggleEntry(entry.id) }

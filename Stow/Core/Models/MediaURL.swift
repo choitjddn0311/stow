@@ -115,10 +115,11 @@ struct MediaURL: Equatable, Sendable {
     /// 유튜브 채널·피드 페이지 경로. 영상 수가 많고 재생목록과 달리 범위가 정해지지 않아 받지 않는다.
     /// 재생목록(`/playlist?list=`)은 받는다.
     private static let youTubeChannelPrefixes = ["/@", "/channel/", "/c/", "/user/", "/feed/"]
-    /// SoundCloud 사용자 페이지의 하위 탭(`/<사용자>/<탭>`). 트랙은 `/<사용자>/<트랙>`, 세트는 `/<사용자>/sets/<세트>`.
+    /// SoundCloud 사용자 페이지의 하위 탭(`/<사용자>/<탭>`). yt-dlp도 이 이름들은 트랙이 아니라 사용자 목록으로 본다
+    /// (`SoundcloudUserIE`). 트랙은 `/<사용자>/<트랙>`, 세트는 `/<사용자>/sets/<세트>`.
+    /// 단축 주소(on.soundcloud.com)가 프로필로 이어지는 경우는 불러온 뒤 `Playlist.isArtistCatalog`로 거른다.
     private static let soundCloudUserTabs: Set<String> = [
-        "tracks", "albums", "sets", "reposts", "likes", "popular-tracks", "followers", "following",
-        "comments", "spotlight", "toptracks",
+        "tracks", "albums", "sets", "reposts", "likes", "spotlight", "comments",
     ]
 
     /// 받을 수 있는 주소면 정규화한 URL과 사이트를 돌려준다.

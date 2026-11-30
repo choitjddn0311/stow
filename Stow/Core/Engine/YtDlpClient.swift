@@ -43,6 +43,8 @@ struct YtDlpClient: Sendable {
             throw EngineError.liveNotSupported
         case .video(let metadata) where metadata.isPreviewOnly:
             throw EngineError.previewOnly
+        case .playlist(let playlist) where playlist.isArtistCatalog:
+            throw EngineError.channelNotSupported(MediaSite(url: url) ?? .youTube)
         case .playlist(let playlist) where playlist.entries.isEmpty:
             throw EngineError.emptyPlaylist
         default:

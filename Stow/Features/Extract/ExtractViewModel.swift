@@ -107,8 +107,14 @@ final class ExtractViewModel {
         guard case .video(let metadata) = state, let site, site != .youTube, settings.mediaKind == .audio,
               let source = metadata.lossySourceBitrate
         else { return nil }
-        if case .mp3(let bitrate) = settings.audioFormat, bitrate.rawValue <= source { return nil }
-        return "원본 약 \(source)kbps — 더 높게 골라도 음질은 원본과 같습니다"
+        switch settings.audioFormat {
+        case .mp3(let bitrate) where bitrate.rawValue <= source:
+            return nil
+        case .mp3:
+            return "원본 약 \(source)kbps — 더 높게 골라도 음질은 원본과 같습니다"
+        default:
+            return "원본이 약 \(source)kbps 손실 압축이라 무손실로 저장해도 음질은 원본과 같습니다"
+        }
     }
 
     /// 추가 버튼 이름. 누르면 바로 추출이 시작되면(진행 중·대기 중인 항목이 없음) "추출",

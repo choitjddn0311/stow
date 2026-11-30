@@ -825,7 +825,7 @@ struct MultiSiteTests {
         model.settings.select(.mp3(.kbps128))
         #expect(model.sourceQualityNote == nil)
         model.settings.select(.flac)
-        #expect(model.sourceQualityNote != nil)
+        #expect(model.sourceQualityNote == "원본이 약 160kbps 손실 압축이라 무손실로 저장해도 음질은 원본과 같습니다")
 
         // 유튜브는 안내하지 않는다(지금까지와 같음).
         var youTube = soundCloudTrack

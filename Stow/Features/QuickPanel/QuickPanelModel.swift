@@ -66,7 +66,11 @@ final class QuickPanelModel {
         guard clipboard.changeCount == changeCount else { return }
         filledFromClipboard = (text, changeCount)
         extract.urlText = text
-        extract.fetch()
+        // 공식 지원 사이트만 바로 불러온다. 실험적 설정으로 받은 다른 사이트 주소는 방금 복사한 아무 링크(기사·메일 등)일 수
+        // 있으므로 채우기만 하고, 사용자가 Return을 눌러야 엔진에 넘긴다.
+        if (try? MediaURL.parse(text))?.site.isOfficial == true {
+            extract.fetch()
+        }
     }
 
     /// Return 또는 "추가" 버튼.

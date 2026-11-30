@@ -65,7 +65,8 @@ enum ProgressParser {
     /// 후처리 진행 템플릿: 상태(started/finished), 후처리기 이름.
     static let postprocessTemplate = "postprocess:\(postprocessMarker) %(progress.status)s %(progress.postprocessor)s"
     /// 제목 출력 템플릿(받기 전에 한 번).
-    static let titleTemplate = "before_dl:\(titleMarker) %(title)s"
+    /// 제목이 없으면 `NA` 대신 빈 값(`|` 기본값)을 출력해, 제목이 정말 "NA"인 곡과 구분한다.
+    static let titleTemplate = "before_dl:\(titleMarker) %(title|)s"
     /// 최종 파일 경로 출력 템플릿.
     static let fileTemplate = "after_move:\(fileMarker) %(filepath)s"
 
@@ -74,7 +75,7 @@ enum ProgressParser {
             return rest.isEmpty ? nil : .outputFile(rest)
         }
         if let rest = line.dropPrefix(titleMarker + " ") {
-            return rest.isEmpty || rest == "NA" ? nil : .title(rest)
+            return rest.isEmpty ? nil : .title(rest)
         }
         if let rest = line.dropPrefix(downloadMarker + " ") {
             return parseDownload(rest).map { .progress($0) }

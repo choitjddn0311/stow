@@ -493,9 +493,47 @@ struct MusicSiteDecodingTests {
         #expect(playlist.entries[0].url == URL(string: "https://soundcloud.com/the-concept-band/world-on-fire-1"))
     }
 
+    /// 추출기 표시 없이 자기 주소를 가진 다른 사이트 항목은 ID 길이와 관계없이 그 주소로 받는다(유튜브 주소로 바꾸지 않음).
+    @Test func entryWithoutExtractorKeepsItsOwnURL() throws {
+        let json = """
+        {"_type": "playlist", "id": "p", "title": "목록", "entries": [
+          {"_type": "url", "id": "abcdefghijk", "title": "11자 ID", "url": "https://vimeo.com/1"},
+          {"_type": "url", "id": "42", "title": "숫자 ID", "url": "https://vimeo.com/2"},
+          {"_type": "url", "id": "dQw4w9WgXcQ", "title": "유튜브", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
+        ]}
+        """
+        let media = try JSONDecoder().decode(FetchedMedia.self, from: Data(json.utf8))
+        guard case .playlist(let playlist) = media else { Issue.record("재생목록으로 해석되지 않음"); return }
+        #expect(playlist.entries.map(\.url.absoluteString)
+            == ["https://vimeo.com/1", "https://vimeo.com/2", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"])
+    }
+
+    /// 단축 주소가 프로필로 이어진 경우: 불러온 목록의 추출기 이름으로 알아본다.
+    @Test func userCatalogIsRecognized() throws {
+        let json = #"{"_type": "playlist", "id": "1", "title": "80M", "extractor_key": "SoundcloudUser", "entries": []}"#
+        guard case .playlist(let playlist) = try JSONDecoder().decode(FetchedMedia.self, from: Data(json.utf8)) else {
+            Issue.record("재생목록으로 해석되지 않음")
+            return
+        }
+        #expect(playlist.isArtistCatalog)
+        #expect(!Playlist(id: "a", title: "a", entries: [], extractorKey: "SoundcloudSet").isArtistCatalog)
+        #expect(!Playlist(id: "a", title: "a", entries: [], extractorKey: "BandcampAlbum").isArtistCatalog)
+        #expect(!Playlist(id: "a", title: "a", entries: [], extractorKey: "YoutubeTab").isArtistCatalog)
+    }
+
+    /// 유튜브의 차단 신호(403·봇 확인)는 다른 사이트에서 대기열을 멈추지 않는다. 429만 차단으로 본다.
+    @Test func otherSitesOnlyTreat429AsBlocked() {
+        let forbidden = ["ERROR: [soundcloud] 1: Unable to download JSON metadata: HTTP Error 403: Forbidden"]
+        #expect(YtDlpErrorMapper.map(stderr: forbidden, site: .soundCloud) == .videoUnavailable)
+        #expect(YtDlpErrorMapper.map(stderr: forbidden, site: .youTube) == .blocked(.youTube))
+        let notAvailable = ["ERROR: [bandcamp] 1: This content isn't available"]
+        #expect(YtDlpErrorMapper.map(stderr: notAvailable, site: .bandcamp) != .blocked(.bandcamp))
+    }
+
     @Test func parsesTitleLine() {
         #expect(ProgressParser.parse("[stow:title] World On Fire (Re-Mastered)") == .title("World On Fire (Re-Mastered)"))
-        #expect(ProgressParser.parse("[stow:title] NA") == nil)
+        #expect(ProgressParser.parse("[stow:title] NA") == .title("NA"))
+        #expect(ProgressParser.parse("[stow:title] ") == nil)
     }
 
     /// 오디오는 미리 듣기 형식을 고르지 않고, 받기 전에 제목을 출력한다.

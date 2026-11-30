@@ -133,16 +133,20 @@ struct QuickPanelModelTests {
         #expect(f.panel.extract.site == .soundCloud)
     }
 
-    /// 공식 지원이 아닌 사이트 주소는 실험적 설정을 켰을 때만 채운다.
-    @Test func otherSiteClipboardNeedsExperimentalSetting() async {
+    /// 공식 지원이 아닌 사이트 주소는 실험적 설정을 켰을 때만 채우고, 바로 불러오지 않는다(Return을 눌러야 불러옴).
+    @Test func otherSiteClipboardIsFilledButNotFetched() async {
         let clipboard = FakeClipboard()
         clipboard.set("https://vimeo.com/123")
         let f = makePanel(engine: FakeEngine(media: .success(.video(panelMetadata))), clipboard: clipboard)
-        f.panel.extract.settings.allowsOtherSites = true
+        await f.panel.prepareForPresentation()
+        #expect(f.panel.extract.urlText.isEmpty)
 
+        f.panel.extract.settings.allowsOtherSites = true
         await f.panel.prepareForPresentation()
         #expect(f.panel.extract.urlText == "https://vimeo.com/123")
-        await f.panel.extract.waitForTask()
+        #expect(f.engine.fetchCount == 0)
+        f.panel.submit()
+        await f.panel.waitForPendingAdd()
         #expect(f.engine.fetchCount == 1)
     }
 
